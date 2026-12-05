@@ -206,6 +206,9 @@ pub enum Local {
     Copy(String),
     /// Refetch the tile's source (a tile without one asks the agent).
     Refresh,
+    /// Open the tile's edit sheet at this field (a kit param's name, `day:YYYY-MM-DD` for a calendar's
+    /// day; empty: at the top). The user's own way to change the tile, no agent.
+    Edit(String),
 }
 
 impl Local {
@@ -219,6 +222,8 @@ impl Local {
             Some(Local::File(f))
         } else if let Some(c) = text("copy") {
             Some(Local::Copy(c))
+        } else if let Some(f) = item.get("edit").and_then(Value::as_str) {
+            Some(Local::Edit(f.trim().to_string()))
         } else {
             (item.get("refresh").and_then(Value::as_bool) == Some(true)).then_some(Local::Refresh)
         }
@@ -723,6 +728,7 @@ mod tests {
         assert_eq!(Local::of(&json!({ "file": "notes.md" })), None);
         assert_eq!(Local::of(&json!({ "copy": "42" })), Some(Local::Copy("42".into())));
         assert_eq!(Local::of(&json!({ "refresh": true })), Some(Local::Refresh));
+        assert_eq!(Local::of(&json!({ "edit": "repo" })), Some(Local::Edit("repo".into())));
         assert!(matches!(Act::of(&json!({ "label": "x", "refresh": true })), Act::Local(Local::Refresh)));
     }
 }

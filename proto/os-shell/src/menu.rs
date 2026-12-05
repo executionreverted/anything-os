@@ -73,6 +73,8 @@ pub enum Action {
     Ws(crate::wsmenu::WsAct),
     /// Focus this window (a row of an app key's window list).
     Focus(apps::OpenWindow),
+    /// Open a tile's edit sheet, at a field if one is named (tileedit.rs).
+    Edit(String, Option<String>),
 }
 
 #[derive(Clone)]
@@ -191,6 +193,7 @@ pub fn local_action(id: &str, step: Local) -> Action {
         Local::File(f) => Action::OpenFile(f),
         Local::Copy(c) => Action::Copy(c),
         Local::Refresh => Action::Refresh(id.to_string()),
+        Local::Edit(field) => Action::Edit(id.to_string(), Some(field).filter(|f| !f.is_empty())),
     }
 }
 
@@ -218,6 +221,7 @@ pub fn from_json(v: &Value, tile: Option<&str>) -> Vec<Item> {
                     Local::File(_) => Icon::File,
                     Local::Copy(_) => Icon::Copy,
                     Local::Refresh => Icon::Refresh,
+                    Local::Edit(_) => Icon::Rename,
                 };
                 (local_action(tile.unwrap_or_default(), step), named.unwrap_or(glyph))
             };
@@ -275,7 +279,13 @@ impl Shell {
         let extra = std::mem::take(&mut self.desk.menu_extra);
         self.canvas.keep.touch(id);
         let Some(view) = self.canvas.views.get(id) else { return };
-        let mut items = extra;
+        // Edit… is always the first row: the same place on every tile (tileedit.rs).
+        let mut items = Vec::new();
+        if !view.deck {
+            items.push(Item::new(i18n::t("m_edit"), Action::Edit(id.to_string(), None)).icon(Icon::Rename));
+            items.push(Item::sep());
+        }
+        items.extend(extra);
         items.push(Item::sep());
         if let Some(m) = &view.menu {
             // Agent items can bind live data too.
@@ -430,6 +440,7 @@ impl Shell {
             Action::Export(id) => self.export_tile(&id),
             Action::Ws(act) => self.ws_act(act, cx),
             Action::Focus(w) => w.raise(),
+            Action::Edit(id, at) => self.open_tile_edit(&id, at),
         }
         cx.notify();
     }

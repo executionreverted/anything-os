@@ -293,6 +293,10 @@ impl Shell {
     }
 
     fn input_action(&mut self, key: InputKey, cx: &mut Context<Self>) {
+        // An edit sheet's field edits itself: the composer's picker and chips are not involved.
+        if self.tile_edit.as_ref().is_some_and(|s| s.form.as_ref().is_some_and(|f| f.current().is_text())) {
+            return;
+        }
         if self.on_input_action(key, cx) {
             cx.stop_propagation();
             cx.notify();
@@ -323,6 +327,10 @@ impl Shell {
             if self.desk.focus_input != Some(true) || self.desk.input_shown {
                 self.desk.focus_input = None;
             }
+        }
+        // The edit sheet's walk is on a key: the surface it is drawn on takes the keyboard.
+        if part != Part::Dock && self.tile_edit.as_mut().is_some_and(|s| s.take_root_focus()) {
+            window.focus(&focus, cx);
         }
         let layers = self.render_part(part, window, cx);
         if part == Part::Dock {

@@ -51,6 +51,7 @@ mod sizes;
 mod spec;
 mod taste;
 mod tileact;
+mod tileform;
 mod tiles;
 mod timeline;
 mod turnlog;
@@ -176,6 +177,21 @@ fn main() {
             Ok(text) => println!("{text}"),
             Err(e) => {
                 eprintln!("{e}");
+                std::process::exit(1);
+            }
+        },
+        // The tile edit sheet's form and its edits (tileform.rs); an edit's failure is JSON on stdout too.
+        ["tile-form", id] => match tileform::form(id) {
+            Ok(v) => println!("{v}"),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        },
+        ["tile-edit", json] => match serde_json::from_str::<Value>(json).map_err(|e| tileform::Failed { error: e.to_string(), field: String::new() }).and_then(|e| tileform::edit(&e)) {
+            Ok(v) => println!("{v}"),
+            Err(f) => {
+                println!("{}", f.to_json());
                 std::process::exit(1);
             }
         },

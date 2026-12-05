@@ -30,6 +30,15 @@ impl Shell {
             cx.notify();
             return;
         }
+        // The tile edit sheet takes its keys first (tileedit.rs); a field it does not take types itself.
+        if self.tile_edit.is_some() {
+            let taken = self.tile_edit_key(key, m.shift, m.alt, m.control, cx);
+            if taken {
+                cx.stop_propagation();
+            }
+            cx.notify();
+            return;
+        }
         // Esc puts back a widget held out of the catalog (nothing is added).
         if key == "escape" && self.place_cancel() {
             cx.stop_propagation();
@@ -299,6 +308,16 @@ impl Shell {
             return;
         }
 
+        // E on the focused tile (or the one selected in edit mode) opens its edit sheet; Enter does in
+        // edit mode.
+        if !self.desk.typing && !(m.control || m.alt || m.platform) && (key == "e" || key == "enter" && self.desk.edit) {
+            if let Some(id) = self.play.focused.clone().or_else(|| self.desk.selected.clone()) {
+                self.open_tile_edit(&id, None);
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+        }
         // The input doesn't have the keyboard: typing goes into it from here, and so do its editing keys
         // (Ctrl+A, the arrows and Shift+arrows, Home/End, copy, cut, paste, undo; os-ui input.rs).
         if let Some(k) = os_ui::input::edit_key(key, m.control, m.alt, m.shift, m.platform).filter(|_| self.desk.typing) {

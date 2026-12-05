@@ -795,6 +795,10 @@ impl GenuiHost for Shell {
         self.canvas.images.get_look(artifact, &self.canvas.dir.join(artifact), src, look)
     }
 
+    fn site_glyph(&self, url: &str) -> Option<[u8; 7]> {
+        crate::favicon::glyph(url)
+    }
+
     fn lint(&self, lint: Lint) {
         log::debug!("[genui] {lint}");
     }

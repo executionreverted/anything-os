@@ -131,6 +131,11 @@ pub trait GenuiHost: Sized + 'static {
     /// A Button or chip with a `prompt` was pressed in `artifact`; `confirm` is the question to ask
     /// the user before the prompt goes to the agent (a destructive step).
     fn on_prompt(&mut self, artifact: String, prompt: String, confirm: Option<String>, cx: &mut Context<Self>);
+    /// The dot glyph of a site (a Keypad key's `site`, an https:// address): seven rows, bit 6 the
+    /// leftmost dot. None: the key shows its icon.
+    fn site_glyph(&self, _url: &str) -> Option<[u8; 7]> {
+        None
+    }
     /// A chip with a local step (url, file, copy, refresh) was pressed in `artifact`.
     fn on_local(&mut self, _artifact: String, _step: Local, _cx: &mut Context<Self>) {}
     /// A Button with a `run` was pressed: run the checked argv off the UI thread, then refresh the

@@ -423,7 +423,12 @@ impl<H: GenuiHost> Ren<'_, H> {
             let failed = matches!(self.host.run_state(&id), RunState::Failed(_));
             let label = props::display(&k["label"]);
             // Icon first: a key with an icon shows it alone, its label is the tooltip.
-            let glyph = self.named_icon(k["icon"].as_str().unwrap_or(""), if key_h < 32.0 { 14.0 } else { 18.0 }, pal.fg);
+            let size = if key_h < 32.0 { 14.0 } else { 18.0 };
+            // A key for a site shows the site's own glyph in dots (the host fetches and caches it).
+            let glyph = match k.get("site").and_then(Value::as_str).and_then(|u| self.host.site_glyph(u)) {
+                Some(rows) => Some(dot_glyph(rows, size, pal.fg)),
+                None => self.named_icon(k["icon"].as_str().unwrap_or(""), size, pal.fg),
+            };
             let (artifact, key_id) = (artifact.clone(), id.clone());
             div()
                 .id(SharedString::from(id))
@@ -541,6 +546,22 @@ impl RecordRows {
 }
 
 /// The height a Keypad's keys want in a column (34 px keys).
+/// Seven rows of dots (bit 6 the leftmost) in a `size` px square: lit dots in `ink`, the others not drawn.
+fn dot_glyph(rows: [u8; 7], size: f32, ink: gpui::Rgba) -> AnyElement {
+    let cell = size / 7.0;
+    div()
+        .size(px(size))
+        .flex()
+        .flex_col()
+        .children(rows.into_iter().map(move |r| {
+            div().flex().children((0..7).map(move |c| {
+                let lit = r & (1 << (6 - c)) != 0;
+                div().size(px(cell)).flex().items_center().justify_center().when(lit, |d| d.child(div().size(px(cell * 0.78)).rounded_full().bg(ink)))
+            }))
+        }))
+        .into_any_element()
+}
+
 pub(crate) fn keypad_want(el: &Value) -> f32 {
     keypad_height(el, 34.0)
 }

@@ -41,6 +41,7 @@ mod dock;
 mod emoji;
 mod expanded;
 mod fallback;
+mod favicon;
 mod fence;
 mod focus;
 mod fx;
@@ -103,6 +104,8 @@ mod surfaces;
 mod switcher;
 mod tile;
 mod tilehist;
+mod tileedit;
+mod tileedit_ui;
 mod play;
 mod views;
 mod tileapps;
@@ -393,6 +396,8 @@ pub struct Shell {
     views: views::Fades,
     /// Tiles the user referenced for the next message (right click > refer, or @mention).
     refs: Vec<String>,
+    /// The open tile edit sheet (tileedit.rs).
+    tile_edit: Option<tileedit::Sheet>,
     /// Files and folders (@mention, drop, /attach) and skills ($mention) attached to the next message.
     files: Vec<mention::FileRef>,
     skill_refs: Vec<skills::Skill>,
@@ -529,6 +534,7 @@ impl Shell {
             play: Default::default(),
             views: Default::default(),
             refs: Vec::new(),
+            tile_edit: None,
             files: Vec::new(),
             skill_refs: Vec::new(),
             skills: skills::Library::new(),
@@ -1399,7 +1405,7 @@ impl Shell {
             changed = true;
         }
         changed |= self.tick_gravity();
-        changed |= self.island.osd.tick() | self.island.keysheet.tick() | self.tick_catalog() | self.tick_sessions() | self.tick_onboard();
+        changed |= self.island.osd.tick() | self.island.keysheet.tick() | self.tick_catalog() | self.tick_tile_edit() | crate::favicon::take_changed() | self.tick_sessions() | self.tick_onboard();
         let before = (self.canvas.views.len(), self.canvas.views.values().map(|v| v.changed_at).max());
         changed |= self.tick_live();
         let added = self.scan_tiles();

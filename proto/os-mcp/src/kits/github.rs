@@ -24,14 +24,23 @@ pub const KITS: &[Kit] = &[
 
 const QUEUES: &[&str] = &["mine", "review"];
 
-/// The repo a tile reads, checked.
-fn repo_of(cx: &Cx) -> Result<String, String> {
-    let r = cx.text("repo").unwrap_or_else(|| "cli/cli".into());
-    if gh_repo(&r) {
-        Ok(r)
-    } else {
-        Err(format!("kit {}: repo is \"owner/name\", got \"{r}\"", "gh*"))
+/// The repo a tile reads, checked; None when none is given yet (the tile asks for one, [`pick`]).
+fn repo_of(cx: &Cx) -> Result<Option<String>, String> {
+    match cx.text("repo") {
+        None => Ok(None),
+        Some(r) if gh_repo(&r) => Ok(Some(r)),
+        Some(r) => Err(format!("kit {}: repo is \"owner/name\", got \"{r}\"", "gh*")),
     }
+}
+
+/// A repo widget placed without a repo: a dot glyph, one line and the key that opens the tile's edit
+/// sheet at its repo field (the sheet lists the user's repos through gh).
+fn pick(cx: &Cx, title: &str) -> Value {
+    // A ring of dots around a lit centre: the target to pick.
+    let glyph = el("Glyph", json!({ "bitmap": ["0011100", "0100010", "1000001", "1001001", "1000001", "0100010", "0011100"] }));
+    let text = el("Text", json!({ "key": "pick", "size": "lg", "text": cx.t("Pick a repo", "Bir depo seç") }));
+    let key = el("Button", json!({ "icon": "pencil", "label": cx.t("Pick a repo", "Bir depo seç"), "edit": "repo" }));
+    json!({ "title": title, "spec": row(vec![(2, glyph), (7, text), (3, key)]) })
 }
 
 /// How often a gh tile reads (seconds; the shell never goes below two minutes).
@@ -112,7 +121,7 @@ fn status_words(cx: &Cx) -> String {
 const REPO_JQ: &str = "{stars:.stargazerCount,forks:.forkCount,prs:.pullRequests.totalCount,issues:.issues.totalCount,pushed:.pushedAt}";
 
 fn repo(cx: &Cx) -> Result<Value, String> {
-    let r = repo_of(cx)?;
+    let Some(r) = repo_of(cx)? else { return Ok(pick(cx, cx.t("GitHub", "GitHub"))) };
     let source = watch(&["gh", "repo", "view", &r, "--json", "stargazerCount,forkCount,pullRequests,issues,pushedAt", "--jq", REPO_JQ]);
     let name = r.rsplit('/').next().unwrap_or(&r).to_string();
     let body = if cx.rows() == 1 {
@@ -176,7 +185,7 @@ fn prs(cx: &Cx) -> Result<Value, String> {
 // ---------------------------------------------------------------------------------------------
 
 fn runs(cx: &Cx) -> Result<Value, String> {
-    let r = repo_of(cx)?;
+    let Some(r) = repo_of(cx)? else { return Ok(pick(cx, cx.t("GitHub", "GitHub"))) };
     let jq = format!(
         ".workflow_runs as $r | {{n:($r|length),last:($r[0].conclusion // $r[0].status // \"none\"),fails:([$r[]|if .conclusion==\"failure\" then 1 else 0 end]|reverse),now:(if $r[0].conclusion==\"failure\" then (($r|length)-1) else null end),items:[$r[]|((.head_branch|.[:12])+\"  \"+(.name|.[:22])+\"  \"+({}[.conclusion // .status] // (.conclusion // .status)))|cut(46)]}}",
         status_words(cx)
@@ -212,7 +221,7 @@ fn runs(cx: &Cx) -> Result<Value, String> {
 // ---------------------------------------------------------------------------------------------
 
 fn issues(cx: &Cx) -> Result<Value, String> {
-    let r = repo_of(cx)?;
+    let Some(r) = repo_of(cx)? else { return Ok(pick(cx, cx.t("GitHub", "GitHub"))) };
     let jq = r##"length as $all | [.[]|select(has("pull_request")|not)] as $i | {n:($i|length),more:($all>=30),items:[$i[:8][]|("#"+(.number|tostring)+" "+.title)|cut(46)],short:[$i[:8][]|("#"+(.number|tostring)+" "+.title)|cut(30)]}"##;
     let source = api(&format!("/repos/{r}/issues?state=open&per_page=30"), jq);
     let n = "{{n}}{{= data.more ? '+' : ''}}";
@@ -240,7 +249,7 @@ fn issues(cx: &Cx) -> Result<Value, String> {
 // ---------------------------------------------------------------------------------------------
 
 fn releases(cx: &Cx) -> Result<Value, String> {
-    let r = repo_of(cx)?;
+    let Some(r) = repo_of(cx)? else { return Ok(pick(cx, cx.t("GitHub", "GitHub"))) };
     let jq = r#"{tag:(.[0].tag_name // "-"),when:.[0].published_at,n:length,items:[.[]|((.tag_name|.[:16])+"  "+(.published_at[:10]))]}"#;
     let source = api(&format!("/repos/{r}/releases?per_page=6"), jq);
     let url = format!("https://github.com/{r}/releases");
@@ -336,7 +345,7 @@ fn mine(cx: &Cx) -> Result<Value, String> {
 // ---------------------------------------------------------------------------------------------
 
 fn feed(cx: &Cx) -> Result<Value, String> {
-    let r = repo_of(cx)?;
+    let Some(r) = repo_of(cx)? else { return Ok(pick(cx, cx.t("GitHub", "GitHub"))) };
     let kinds = format!(
         "{{\"PushEvent\":\"{}\",\"PullRequestEvent\":\"{}\",\"IssuesEvent\":\"{}\",\"ReleaseEvent\":\"{}\",\"WatchEvent\":\"{}\",\"ForkEvent\":\"{}\",\"CreateEvent\":\"{}\",\"IssueCommentEvent\":\"{}\",\"PullRequestReviewEvent\":\"{}\"}}",
         cx.t("push", "itme"),
@@ -495,7 +504,8 @@ mod tests {
     #[test]
     fn each_tile_has_the_failure_states() {
         for kit in KITS {
-            let spec = built(kit, json!({}), true).unwrap()["spec"].clone();
+            let params = if kit.params().iter().any(|p| p.name == "repo") { json!({ "repo": "octo/hello" }) } else { json!({}) };
+            let spec = built(kit, params, true).unwrap()["spec"].clone();
             let text = spec.to_string();
             for word in ["GitHub CLI kur", "gh auth login", "Sınır doldu", "yanıt vermiyor"] {
                 assert!(text.contains(word), "{}: {word}", kit.id);
@@ -507,8 +517,22 @@ mod tests {
 
     #[test]
     fn the_sign_in_key_runs_the_popup_terminal() {
-        let spec = built(&KITS[0], json!({}), false).unwrap()["spec"].clone();
+        let spec = built(&KITS[0], json!({ "repo": "octo/hello" }), false).unwrap()["spec"].clone();
         let run = &spec["children"][1]["children"][2]["props"]["run"];
         assert!(crate::spec::action::parse(run).is_ok_and(|r| r.detach), "{run}");
+    }
+
+    /// A repo widget placed without a repo asks for one: a dot glyph, a line and the key that opens
+    /// the edit sheet at its repo field; it reads nothing until then.
+    #[test]
+    fn a_repo_widget_without_a_repo_asks_for_one() {
+        for kit in KITS.iter().filter(|k| k.params().iter().any(|p| p.name == "repo")) {
+            let v = built(kit, json!({}), false).unwrap();
+            assert!(v.get("source").is_none(), "{}", kit.id);
+            let text = v["spec"].to_string();
+            assert!(text.contains("\"Glyph\"") && text.contains("Pick a repo") && text.contains("\"edit\":\"repo\""), "{}: {text}", kit.id);
+            let r = crate::spec::Report::check(&v["spec"], "spec");
+            assert!(r.errors.is_empty(), "{}: {:?}", kit.id, r.errors);
+        }
     }
 }

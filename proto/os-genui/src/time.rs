@@ -219,7 +219,9 @@ impl<H: GenuiHost> Ren<'_, H> {
     }
 
     /// A month grid: weekday initials, day numbers (dots in a small box), marked days filled, today ringed.
-    pub(crate) fn calendar(&self, el: &Value) -> AnyElement {
+    /// With `edit` set, a press on a day opens the tile's edit sheet at `day:YYYY-MM-DD` (the calendar
+    /// tile's reminders for that day).
+    pub(crate) fn calendar(&self, el: &Value, cx: &mut gpui::Context<H>) -> AnyElement {
         let pal = *self.pal();
         let now = now();
         let (year, month) = calendar_month(el, now);
@@ -234,6 +236,8 @@ impl<H: GenuiHost> Ren<'_, H> {
         let cell = if self.sc.compact { by_width.min((bh - label_h - CAL_HEAD) / weeks as f32) } else { by_width }.floor().max(CAL_MIN_CELL);
         let numbers = cell >= CAL_NUMBERS;
         let lang = self.sc.lang;
+        let pick = !props::s(el, "edit").is_empty();
+        let artifact = self.sc.artifact.to_string();
         let mut col = div().flex().flex_col();
         if !label.is_empty() {
             col = col.child(self.label(&label).h(px(label_h)));
@@ -250,6 +254,19 @@ impl<H: GenuiHost> Ren<'_, H> {
                     return slot;
                 }
                 let n = n as u32;
+                let slot = if pick {
+                    let (artifact, day) = (artifact.clone(), format!("day:{year:04}-{month:02}-{n:02}"));
+                    slot.cursor_pointer().rounded_full().hover(move |s| s.bg(pal.key_hover)).on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(move |this: &mut H, _e, _w, cx| {
+                            // The day handles its own press: the tile under it does not open.
+                            cx.stop_propagation();
+                            this.on_local(artifact.clone(), crate::interact::Local::Edit(day.clone()), cx);
+                        }),
+                    )
+                } else {
+                    slot
+                };
                 let is_marked = marked.contains(&n);
                 let is_today = today == Some(n);
                 let mark = (cell - 3.0).max(4.0);

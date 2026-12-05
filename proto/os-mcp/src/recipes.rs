@@ -530,7 +530,8 @@ pub fn expand(r: &Recipe, args: &Value, has_source: bool, data: Option<&Value>) 
         notes.push(format!("size {asked} -> {size} (designed for {})", r.sizes.join(", ")));
     }
     let (cols, rows) = dims(&size);
-    let cx = Cx { cols, rows, tr: crate::paths::ui_lang() == "tr", parsed };
+    // A tile's words are English in either UI language; the agent writes its own when it translates one.
+    let cx = Cx { cols, rows, tr: false, parsed };
     Ok(Expansion { spec: (r.build)(&cx), size, notes })
 }
 

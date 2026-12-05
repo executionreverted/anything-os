@@ -143,13 +143,14 @@ impl Shell {
         let id_size = id.to_string();
         let id_close = id.to_string();
         let id_retry = id.to_string();
+        let (id_head, id_pen) = (id.to_string(), id.to_string());
         // Edit mode's chrome is drawn while it fades in or out, a few px of travel with it.
         let edit = self.desk.motion.edit.get();
         let chrome = edit > 0.01;
         let pinned = self.canvas.keep.is_pinned(id);
         // The strip keeps its height while the edit keys come and go; its share of a shrinking paper
         // (`grow` < 0) comes off the strip, so the body never moves.
-        let keys_w = if chrome { 76.0 } else { 0.0 } + if pinned { 20.0 } else { 0.0 };
+        let keys_w = if chrome { 102.0 } else { 0.0 } + if pinned { 20.0 } else { 0.0 };
         let room = w - 2.0 * PAD_X - 18.0 - keys_w;
         let mut header = div()
             .flex_none()
@@ -162,7 +163,18 @@ impl Shell {
             .when(pinned, |d| {
                 d.child(div().id(gpui::SharedString::from(format!("pin-{id}"))).flex_none().tooltip(tip(i18n::t("pinned"))).child(icon(Icon::Pin, 12.0, gpui::Hsla::from(pal.muted))))
             })
-            .child(hue_chip(self.tile_hue(id), &pal));
+            .child(hue_chip(self.tile_hue(id), &pal))
+            // A double click on the header opens the tile's edit sheet (tileedit.rs).
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, e: &MouseDownEvent, _w, cx| {
+                    if e.click_count >= 2 && !this.desk.edit {
+                        this.open_tile_edit(&id_head, None);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }),
+            );
         if chrome {
             let (cw, ch) = self.canvas.size_of(id);
             header = header.child(
@@ -172,6 +184,26 @@ impl Shell {
                     .relative()
                     .left(px((1.0 - edit) * 8.0))
                     .opacity(edit.min(1.0))
+                    .child(
+                        div()
+                            .id(gpui::SharedString::from(format!("pen-{id}")))
+                            .px(px(5.0))
+                            .py(px(2.0))
+                            .rounded(px(6.0))
+                            .bg(pal.key)
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(pal.key_hover))
+                            .tooltip(tip(i18n::t("m_edit")))
+                            .child(icon(Icon::Rename, 14.0, gpui::Hsla::from(pal.fg)))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _e, _w, cx| {
+                                    this.open_tile_edit(&id_pen, None);
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                }),
+                            ),
+                    )
                     .child(
                         div()
                             .id(gpui::SharedString::from(format!("size-{id}")))

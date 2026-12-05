@@ -239,7 +239,8 @@
         "run": { "type": "array", "desc": "argv, e.g. [\"playerctl\", \"-p\", \"spotify\", \"play-pause\"]: never a shell string, no {{bindings}}" },
         "do": { "type": "ops", "desc": "an operation or a list of them (APPS in the render_ui description)" },
         "tone": { "type": "tone" },
-        "icon": { "type": "icon", "desc": "a Lucide icon name from the OS set (see Icon)" }
+        "icon": { "type": "icon", "desc": "a Lucide icon name from the OS set (see Icon)" },
+        "edit": { "type": "string", "desc": "instead of the others: opens the tile's edit sheet at this param, for a tile that asks the user for its target (e.g. \"repo\")" }
       }
     },
     "Sparkline": {
@@ -312,7 +313,8 @@
       "props": {
         "month": { "type": "string", "desc": "YYYY-MM (default: this month, live)" },
         "marked": { "type": "array", "desc": "dates YYYY-MM-DD or day numbers" },
-        "label": { "type": "text" }
+        "label": { "type": "text" },
+        "edit": { "type": "string", "enum": ["day"], "desc": "\"day\": pressing a day opens the tile's edit sheet on that day's reminders" }
       }
     },
     "Rating": {

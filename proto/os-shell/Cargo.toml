@@ -16,7 +16,7 @@ ureq = "2"
 # The media module dithers cover art into dots (bar/media.rs); same version as os-genui's.
 # Workspace logos rasterised into the dot grid (bar/dotlogo.rs); the version gpui already uses.
 resvg = { version = "0.49", default-features = false }
-image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "ico"] }
 # Attached images go to the agent inline, base64 in ACP image blocks (mention.rs).
 base64 = "0.22"
 # Wakes the top bar from its status threads (bar/).

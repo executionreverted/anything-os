@@ -42,7 +42,7 @@ pub const KITS: &[Kit] = &[
     Kit { id: "sky", about: "temperature|wind|sun|uv from Open-Meteo", params: &[p("what", P::Choice(SKIES)), p("lat", P::Num), p("lon", P::Num)], sizes: &["2x1", "1x1", "2x2"], build: sky },
     Kit { id: "load", about: "load average and the load per core", params: &[], sizes: &["2x1", "1x1", "2x2"], build: load },
     Kit { id: "devtime", about: "UTC time and the unix timestamp", params: &[], sizes: &["2x1", "1x1"], build: devtime },
-    Kit { id: "sites", about: "icon keys that open [{label,url,icon}]", params: &[p("links", P::List)], sizes: &["2x1"], build: sites },
+    Kit { id: "sites", about: "icon keys that open [{label,url,icon}]", params: &[p("links", P::Links)], sizes: &["2x1"], build: sites },
     Kit { id: "tally", about: "a count with icon keys; goal, step, start", params: &[p("label", P::Text), p("step", P::Num), p("start", P::Num), p("goal", P::Num)], sizes: &["2x1", "2x2"], build: tally },
     Kit { id: "brew", about: "a countdown with a play key; label, minutes", params: &[p("label", P::Text), p("minutes", P::Num)], sizes: &["2x1"], build: brew },
 ];
@@ -593,8 +593,9 @@ fn dateinfo(cx: &Cx) -> Result<Value, String> {
 // Month: this month on a calendar, today ringed.
 // ---------------------------------------------------------------------------------------------
 
+/// A day pressed opens the tile's edit sheet on that day's reminders (set through `remind`).
 fn month(cx: &Cx) -> Result<Value, String> {
-    Ok(json!({ "title": cx.t("Calendar", "Takvim"), "spec": el("Calendar", json!({ "key": "month" })) }))
+    Ok(json!({ "title": cx.t("Calendar", "Takvim"), "spec": el("Calendar", json!({ "key": "month", "edit": "day" })) }))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -619,10 +620,13 @@ fn bill(cx: &Cx) -> Result<Value, String> {
 // Tick: a titled list of things to tick, kept in the tile.
 // ---------------------------------------------------------------------------------------------
 
+/// What a new Tick tile lists (the tile editor shows them as its rows).
+pub(crate) const TICK_ITEMS: &[&str] = &["Milk", "Bread", "Eggs"];
+
 fn tick(cx: &Cx) -> Result<Value, String> {
     let mut items = cx.words("items");
     if items.is_empty() {
-        items = vec![cx.t("Milk", "Süt").to_string(), cx.t("Bread", "Ekmek").to_string(), cx.t("Eggs", "Yumurta").to_string()];
+        items = TICK_ITEMS.iter().map(|s| s.to_string()).collect();
     }
     let per = if cx.rows() == 1 { 2 } else { 8 };
     let lists: Vec<Value> = items.chunks(per).take(if cx.rows() == 1 { 2 } else { 1 }).enumerate().map(|(i, part)| el("Checklist", json!({ "key": format!("t{i}"), "items": part }))).collect();
@@ -743,6 +747,14 @@ fn devtime(cx: &Cx) -> Result<Value, String> {
 // Sites: icon keys that open web pages in the browser; the label is the tooltip.
 // ---------------------------------------------------------------------------------------------
 
+/// The sites a new Sites tile opens: (label, url, icon). The tile editor shows them as its rows.
+pub(crate) const SITES: &[(&str, &str, &str)] = &[
+    ("Wikipedia", "https://www.wikipedia.org", "scroll-text"),
+    ("OpenStreetMap", "https://www.openstreetmap.org", "crosshair"),
+    ("Hacker News", "https://news.ycombinator.com", "trending-up"),
+    ("Internet Archive", "https://archive.org", "archive"),
+];
+
 fn sites(cx: &Cx) -> Result<Value, String> {
     let mut keys = Vec::new();
     for l in cx.list("links").into_iter().take(8) {
@@ -751,16 +763,11 @@ fn sites(cx: &Cx) -> Result<Value, String> {
         if !url.starts_with("https://") || label.is_empty() {
             return Err("kit sites: each link has a label and an https:// url".into());
         }
-        keys.push(json!({ "icon": o.get("icon").and_then(Value::as_str).unwrap_or("link"), "label": label, "do": [{ "open": url }] }));
+        // `site`: the shell draws the site's own icon in dots (favicon.rs); `icon` is the fallback.
+        keys.push(json!({ "icon": o.get("icon").and_then(Value::as_str).unwrap_or("link"), "site": url, "label": label, "do": [{ "open": url }] }));
     }
     if keys.is_empty() {
-        let defaults = [
-            ("Wikipedia", "https://www.wikipedia.org", "scroll-text"),
-            ("OpenStreetMap", "https://www.openstreetmap.org", "crosshair"),
-            ("Hacker News", "https://news.ycombinator.com", "trending-up"),
-            ("Internet Archive", "https://archive.org", "archive"),
-        ];
-        keys = defaults.iter().map(|(label, url, icon)| json!({ "icon": icon, "label": label, "do": [{ "open": url }] })).collect();
+        keys = SITES.iter().map(|(label, url, icon)| json!({ "icon": icon, "site": url, "label": label, "do": [{ "open": url }] })).collect();
     }
     let columns = keys.len().min(4);
     Ok(json!({ "title": cx.t("Sites", "Siteler"), "spec": el("Keypad", json!({ "key": "sites", "columns": columns, "keys": keys })) }))

@@ -716,9 +716,9 @@ fn append_item(args: &Value) -> Outcome {
 mod tests {
     use super::*;
     use std::ffi::OsString;
-    use std::sync::{Mutex, MutexGuard};
+    use std::sync::MutexGuard;
 
-    static ENV: Mutex<()> = Mutex::new(());
+    use crate::paths::TEST_ENV as ENV;
 
     struct Sandbox {
         _env: MutexGuard<'static, ()>,

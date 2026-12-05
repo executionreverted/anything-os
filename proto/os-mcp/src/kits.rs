@@ -21,18 +21,22 @@ pub(crate) mod github;
 /// Games that run on a Cells grid (every, keys, logic).
 mod games;
 
+/// A kit param's type: what the agent may send and the control the tile editor (tileform.rs) draws.
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum P {
+pub(crate) enum P {
     Text,
     Num,
+    /// Words, one per row.
     List,
+    /// Links as rows of label and https:// address ([{label, url, icon?}]).
+    Links,
     Choice(&'static [&'static str]),
 }
 
-struct Param {
-    name: &'static str,
-    kind: P,
-    required: bool,
+pub(crate) struct Param {
+    pub(crate) name: &'static str,
+    pub(crate) kind: P,
+    pub(crate) required: bool,
 }
 
 const fn p(name: &'static str, kind: P) -> Param {
@@ -50,6 +54,18 @@ pub struct Kit {
     /// The sizes the kit draws; the first is the default (a recipe kit lets its recipe choose).
     sizes: &'static [&'static str],
     build: fn(&Cx) -> Result<Value, String>,
+}
+
+impl Kit {
+    /// The params, in the order the kit declares them (the tile editor's order).
+    pub(crate) fn params(&self) -> &'static [Param] {
+        self.params
+    }
+
+    /// The sizes it draws, its default first (empty: the recipe chooses).
+    pub(crate) fn sizes(&self) -> &'static [&'static str] {
+        self.sizes
+    }
 }
 
 const TIMER_MODES: &[&str] = &["pomodoro", "countdown", "stopwatch"];
@@ -105,7 +121,7 @@ pub const KITS: &[Kit] = &[
         sizes: &[],
         build: stat,
     },
-    Kit { id: "links", about: "keys opening [{label,url}] or urls", params: &[req("links", P::List)], sizes: &["2x1", "3x1", "2x2"], build: links },
+    Kit { id: "links", about: "keys opening [{label,url}] or urls", params: &[req("links", P::Links)], sizes: &["2x1", "3x1", "2x2"], build: links },
     Kit { id: "kanban", about: "cards with a status", params: &[p("columns", P::List), p("collection", P::Text)], sizes: &["2x2", "3x2"], build: kanban },
     Kit { id: "reading", about: "titles, ticked when read", params: &[p("placeholder", P::Text), p("collection", P::Text)], sizes: &["2x2", "3x2"], build: reading },
     Kit { id: "calculator", about: "keys and result", params: &[], sizes: &[], build: calculator },
@@ -120,7 +136,7 @@ pub const KITS: &[Kit] = &[
 ];
 
 /// Every kit: the agent's own and the catalog's widgets.
-fn all() -> impl Iterator<Item = &'static Kit> {
+pub(crate) fn all() -> impl Iterator<Item = &'static Kit> {
     KITS.iter().chain(gallery::KITS).chain(github::KITS).chain(agents::KITS)
 }
 
@@ -253,12 +269,12 @@ fn check_params(kit: &Kit, given: Option<&Value>, notes: &mut Vec<String>) -> Re
                 Err(_) => return Err(format!("kit {}: {name} is a number, got \"{s}\"", kit.id)),
             },
             (P::Num, v) if !v.is_number() => return Err(format!("kit {}: {name} is a number, got {v}", kit.id)),
-            (P::List, Value::String(s)) => {
+            (P::List | P::Links, Value::String(s)) => {
                 let parts: Vec<Value> = s.split([',', '\n']).map(str::trim).filter(|x| !x.is_empty()).map(|x| json!(x)).collect();
                 Value::Array(parts)
             }
-            (P::List, v @ Value::Object(_)) => json!([v]),
-            (P::List, v) if !v.is_array() => return Err(format!("kit {}: {name} is a list, got {v}", kit.id)),
+            (P::List | P::Links, v @ Value::Object(_)) => json!([v]),
+            (P::List | P::Links, v) if !v.is_array() => return Err(format!("kit {}: {name} is a list, got {v}", kit.id)),
             (P::Choice(allowed), Value::String(s)) => match allowed.iter().find(|a| a.eq_ignore_ascii_case(s.trim())) {
                 Some(a) => json!(a),
                 None => return Err(format!("kit {}: {name} is one of {}, got \"{s}\"", kit.id, allowed.join(", "))),
@@ -297,9 +313,10 @@ pub struct Expanded {
     pub notes: Vec<String>,
 }
 
-/// Expands `kit` with `params` at the asked size ("" for the kit's own).
+/// Expands `kit` with `params` at the asked size ("" for the kit's own). A kit's words are English
+/// whatever the UI language: the agent translates a tile's text when it builds one for the user.
 pub fn expand(kit: &Kit, params: Option<&Value>, size: &str) -> Result<Expanded, String> {
-    expand_in(kit, params, size, crate::paths::ui_lang() == "tr")
+    expand_in(kit, params, size, false)
 }
 
 /// [`expand`] in a given UI language (`tr`: Turkish).
@@ -959,7 +976,7 @@ fn run(call: &Value) -> Outcome {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::spec::Report;
 

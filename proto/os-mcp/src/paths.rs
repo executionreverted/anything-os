@@ -45,6 +45,10 @@ pub fn approved_commands() -> Vec<String> {
 /// Marks a tile source command the OS's own kits and recipes made (vetted templates, checked params)
 /// as allowed, in the list the shell keeps for commands the user allowed (os-shell cmdgate.rs): such a
 /// tile runs at once, while a command the agent wrote waits for the user's ALLOW. Tests never write it.
+/// Tests that change HOME or OS_ARTIFACTS hold this, so they never run at the same time.
+#[cfg(test)]
+pub(crate) static TEST_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub fn trust_kit_command(cmd: &str) {
     if cfg!(test) || cmd.trim().is_empty() {
         return;

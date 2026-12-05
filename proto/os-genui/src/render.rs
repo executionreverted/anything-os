@@ -175,7 +175,7 @@ impl<H: GenuiHost> Ren<'_, H> {
             "Delta" => self.delta(el, path),
             "Countdown" => self.countdown(el, path),
             "Agenda" => self.agenda(el),
-            "Calendar" => self.calendar(el),
+            "Calendar" => self.calendar(el, cx),
             "Rating" => self.rating(el),
             "Avatar" => self.avatar(el),
             "NowPlaying" => self.now_playing(el, path, cx),
@@ -331,6 +331,8 @@ impl<H: GenuiHost> Ren<'_, H> {
     fn button(&self, el: &Value, path: &str, cx: &mut Context<H>) -> AnyElement {
         let prompt = props::text(el, "prompt");
         let run = props::get(el, "run").map(crate::action::parse);
+        // `edit`: the key opens the tile's edit sheet at that field (a tile asking for its target).
+        let edit = props::get(el, "edit").and_then(Value::as_str).map(|f| crate::interact::Local::Edit(f.trim().to_string()));
         let todo = props::get(el, "do").map(crate::ops::parse);
         let key = format!("btn-{path}");
         let state = if run.is_some() || todo.is_some() { self.host.run_state(&key) } else { RunState::Idle };
@@ -378,6 +380,7 @@ impl<H: GenuiHost> Ren<'_, H> {
                         (Some(Ok(run)), _) => this.on_run(artifact.clone(), key.clone(), run.clone(), cx),
                         (None, Some(Ok(ops))) => this.on_ops(artifact.clone(), key.clone(), ops.clone(), cx),
                         (None, None) if !prompt.is_empty() => this.on_prompt(artifact.clone(), prompt.clone(), None, cx),
+                        (None, None) if edit.is_some() => this.on_local(artifact.clone(), edit.clone().unwrap_or(crate::interact::Local::Refresh), cx),
                         _ => {}
                     }
                 }),

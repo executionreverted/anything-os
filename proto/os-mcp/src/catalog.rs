@@ -1102,13 +1102,14 @@ fn inbox_preview(tr: bool) -> Value {
 /// An entry at `size` as the tile it adds: its title, size, the checked spec (unbound), the first
 /// state, the preview data and the plate. The spec goes through the same repairs as any tile.
 pub fn preview(e: &Entry, size: &str, tr: bool) -> Result<Value, String> {
-    preview_with(e, &(e.params)(tr), size, tr)
+    preview_with(e, &(e.params)(false), size, tr)
 }
 
 /// [`preview`] with these params instead of the entry's own.
 fn preview_with(e: &Entry, params: &Value, size: &str, tr: bool) -> Result<Value, String> {
     let kit = kits::find(e.kit).ok().filter(|k| k.id == e.kit).ok_or_else(|| format!("{}: no kit \"{}\"", e.id, e.kit))?;
-    let args = kits::expand_in(kit, Some(params), size, tr)?.args;
+    // A tile's words are English in either UI language (kits.rs `expand`); `tr` only names the entry.
+    let args = kits::expand_in(kit, Some(params), size, false)?.args;
     let data = (e.preview)(tr);
     let (mut spec, size, source) = match args["recipe"].as_str() {
         Some(name) => {
@@ -1153,7 +1154,7 @@ pub fn dump() -> Value {
         }
         entries.push(json!({
             "id": e.id, "kit": e.kit, "name": pick(e.name), "about": pick(e.about), "category": e.category,
-            "sizes": e.sizes, "params": (e.params)(tr), "plate": e.plate, "previews": previews,
+            "sizes": e.sizes, "params": (e.params)(false), "plate": e.plate, "previews": previews,
         }));
     }
     json!({ "lang": if tr { "tr" } else { "en" }, "categories": categories, "entries": entries })
@@ -1300,8 +1301,8 @@ pub fn find(id: &str) -> Result<&'static Entry, String> {
 }
 
 /// One compact line: `id (kit) Name: about [sizes] {params} +other,params`.
-fn line(e: &Entry, tr: bool) -> String {
-    let given = (e.params)(tr);
+fn line(e: &Entry, _tr: bool) -> String {
+    let given = (e.params)(false);
     let kit = if e.kit == e.id { String::new() } else { format!(" ({})", e.kit) };
     let mut s = format!("{}{kit} {}: {} [{}]", e.id, e.name.0, e.about.0, e.sizes.join(" "));
     if given.as_object().is_some_and(|o| !o.is_empty()) {
@@ -1336,8 +1337,8 @@ fn run_catalog(call: &Value) -> Outcome {
 }
 
 /// The entry's params with the given ones on top.
-fn merged(e: &Entry, given: Option<&Value>, tr: bool) -> Result<Value, String> {
-    let mut p = (e.params)(tr);
+fn merged(e: &Entry, given: Option<&Value>, _tr: bool) -> Result<Value, String> {
+    let mut p = (e.params)(false);
     match given {
         None => {}
         Some(Value::Object(m)) => m.iter().for_each(|(k, v)| p[k] = v.clone()),
@@ -1345,6 +1346,9 @@ fn merged(e: &Entry, given: Option<&Value>, tr: bool) -> Result<Value, String> {
     }
     Ok(p)
 }
+
+/// Params an entry's preview shows a sample of but a new tile asks the user for.
+const ASKS: &[&str] = &["repo"];
 
 /// A tile_kit call with `entry` as the kit call it stands for, and what was adjusted.
 pub fn entry_call(call: &Value) -> Result<(Value, Vec<String>), String> {
@@ -1363,6 +1367,15 @@ pub fn entry_call(call: &Value) -> Result<(Value, Vec<String>), String> {
     }
     c["kit"] = json!(e.kit);
     c["params"] = merged(e, opt(call, "params"), tr())?;
+    // The target of an outside source (a repo) is the user's to pick: the entry's own shows in the
+    // preview only, a new tile asks for one (its pick state opens the edit sheet at that field).
+    for k in ASKS {
+        if opt(call, "params").and_then(|p| p.get(*k)).is_none() {
+            if let Some(o) = c["params"].as_object_mut() {
+                o.remove(*k);
+            }
+        }
+    }
     if arg(call, "size").is_empty() {
         c["size"] = json!(e.sizes[0]);
     }
@@ -1497,7 +1510,44 @@ mod tests {
 
     /// What is wrong with an entry at a size, if anything.
     fn designed(e: &Entry, size: &str, tr: bool) -> Result<(), String> {
-        let v = preview(e, size, tr)?;
+        designed_with(e, &(e.params)(false), size, tr)
+    }
+
+    /// Every entry saved unchanged from the tile editor (its form's values sent back as params) is
+    /// rebuilt by its kit into a tile that is still designed at every size.
+    #[test]
+    fn an_entry_saved_from_the_tile_editor_stays_designed() {
+        let mut faults = Vec::new();
+        for e in ENTRIES {
+            let kit = kits::find(e.kit).unwrap();
+            let x = kits::expand_in(kit, Some(&(e.params)(false)), "", false).unwrap();
+            let view = json!({ "acts": x.args["acts"], "kit": { "id": e.kit, "params": x.params } });
+            let form = crate::tileform::form_of(e.id, &view, &json!({}));
+            let mut params = serde_json::Map::new();
+            for f in form["fields"].as_array().unwrap() {
+                let (Some(name), true) = (f["key"].as_str().and_then(|k| k.strip_prefix("params.")), f["value"] != json!("") && !f["value"].is_null()) else { continue };
+                params.insert(name.to_string(), f["value"].clone());
+            }
+            for size in e.sizes {
+                faults.extend(designed_with(e, &Value::Object(params.clone()), size, false).err().map(|why| format!("{} {size}: {why}", e.id)));
+            }
+        }
+        assert!(faults.is_empty(), "
+{}", faults.join("
+"));
+    }
+
+    #[test]
+    fn a_repo_widget_is_added_without_the_sample_repo() {
+        let e = ENTRIES.iter().find(|e| e.kit == "ghrepo").unwrap();
+        let (c, _) = entry_call(&json!({ "entry": e.id })).unwrap();
+        assert!(c["params"].get("repo").is_none(), "the new tile asks for its repo");
+        let (c, _) = entry_call(&json!({ "entry": e.id, "params": { "repo": "octo/hello" } })).unwrap();
+        assert_eq!(c["params"]["repo"], "octo/hello");
+    }
+
+    fn designed_with(e: &Entry, params: &Value, size: &str, tr: bool) -> Result<(), String> {
+        let v = preview_with(e, params, size, tr)?;
         let spec = &v["spec"];
         if v["size"].as_str() != Some(size) {
             return Err(format!("the kit drew {} instead", v["size"]));
@@ -1725,7 +1775,7 @@ mod tests {
             for size in e.sizes {
                 for tr in [false, true] {
                     let at = format!("{} {size}{}", e.id, if tr { " tr" } else { "" });
-                    let (args, data, notes) = spec_args(e, &(e.params)(tr), size, tr, true).unwrap();
+                    let (args, data, notes) = spec_args(e, &(e.params)(false), size, tr, true).unwrap();
                     let p = preview(e, size, tr).unwrap();
                     if args["size"] != *size || args["spec"] != p["spec"] || data != p["data"] || !notes.is_empty() {
                         faults.push(format!("{at}: not the designed preview"));

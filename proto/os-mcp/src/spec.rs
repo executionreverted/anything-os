@@ -408,8 +408,10 @@ impl Report {
     /// A Button has exactly one of `prompt` (asks the agent), `run` (an allowed argv, see action.rs) or
     /// `do` (operations on the tile state, checked with the other ops props).
     fn check_button(&mut self, props: &Map<String, Value>, path: &str) {
-        let given: Vec<&str> = ["prompt", "run", "do"].into_iter().filter(|k| props.get(*k).is_some_and(|v| !v.is_null())).collect();
+        let given: Vec<&str> = ["prompt", "run", "do", "edit"].into_iter().filter(|k| props.get(*k).is_some_and(|v| !v.is_null())).collect();
         match given.as_slice() {
+            // Opens the tile's own edit sheet (the user picks what the tile shows).
+            ["edit"] => {}
             ["run"] => {
                 self.tools += 1;
                 if let Err(why) = action::parse(&props["run"]) {
@@ -419,7 +421,7 @@ impl Report {
             ["prompt"] => self.tools += 1,
             ["do"] => {}
             [] => self.errors.push(format!("{path}: a Button needs prompt (asks you), run (an allowed command) or do (operations on the tile state)")),
-            _ => self.errors.push(format!("{path}: a Button has one of prompt, run or do, not {}", given.join(" and "))),
+            _ => self.errors.push(format!("{path}: a Button has one of prompt, run, do or edit, not {}", given.join(" and "))),
         }
     }
 

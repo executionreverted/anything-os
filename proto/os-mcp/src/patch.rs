@@ -238,6 +238,29 @@ pub fn patched(id: &str, from: &str, ops: &[Value], workspace: &str) -> Result<P
     Ok(Patched { doc, kit, summary, collection })
 }
 
+/// A patch made ready to write: checked like render_ui, what it was made from kept (the tile editor,
+/// tileform.rs, previews and saves through this too). Returns the summary of the ops with it.
+pub(crate) fn prepare_patched(id: &str, from: &str, ops: &[Value], workspace: &str) -> Result<(tiles::Prepared, String), String> {
+    let Patched { mut doc, kit, summary, collection } = patched(id, from, ops, workspace)?;
+    // render_ui does not take these; they go on the view once it is checked.
+    let (tone, variants) = match doc.as_object_mut() {
+        Some(o) => (o.remove("tone"), o.remove("variants")),
+        None => (None, None),
+    };
+    match tone.as_ref().map(|t| t.as_str()) {
+        None | Some(Some("default" | "inverse")) => {}
+        _ => return Err("/tone: default or inverse".into()),
+    }
+    let old = artifact::read_view(if from.is_empty() { id } else { from });
+    let mut p = crate::collections::with_planned(collection.as_ref(), || tiles::prepare(&doc))?;
+    p.collection = collection;
+    let recipe = old.as_ref().map(|o| o["recipe"].clone()).unwrap_or(Value::Null);
+    let keep: Vec<(&str, Value)> =
+        vec![("kit", kit.unwrap_or(Value::Null)), ("recipe", recipe), ("tone", tone.unwrap_or(Value::Null)), ("variants", variants.unwrap_or(Value::Null))];
+    p.mark_patch(&keep);
+    Ok((p, summary))
+}
+
 fn run(args: &Value) -> Outcome {
     let id = tiles::normalize_id(arg(args, "id")).0;
     let from = arg(args, "from");
@@ -248,23 +271,7 @@ fn run(args: &Value) -> Outcome {
     if from.is_empty() && artifact::read_view(&id).is_none() {
         return Err(format!("There is no tile named \"{id}\". Give from:<id> to start a new tile from another one."));
     }
-    let Patched { mut doc, kit, summary, collection } = patched(&id, from, &ops, arg(args, "workspace"))?;
-    // render_ui does not take these; they go on the view once it is checked.
-    let (tone, variants) = match doc.as_object_mut() {
-        Some(o) => (o.remove("tone"), o.remove("variants")),
-        None => (None, None),
-    };
-    match tone.as_ref().map(|t| t.as_str()) {
-        None | Some(Some("default" | "inverse")) => {}
-        _ => return Err("/tone: default or inverse".into()),
-    }
-    let old = artifact::read_view(if from.is_empty() { &id } else { from });
-    let mut p = crate::collections::with_planned(collection.as_ref(), || tiles::prepare(&doc))?;
-    p.collection = collection;
-    let recipe = old.as_ref().map(|o| o["recipe"].clone()).unwrap_or(Value::Null);
-    let keep: Vec<(&str, Value)> =
-        vec![("kit", kit.unwrap_or(Value::Null)), ("recipe", recipe), ("tone", tone.unwrap_or(Value::Null)), ("variants", variants.unwrap_or(Value::Null))];
-    p.mark_patch(&keep);
+    let (p, summary) = prepare_patched(&id, from, &ops, arg(args, "workspace"))?;
     let head = if !copies(&id, from) {
         format!("Patched \"{id}\": {summary}. Undo: revert {{\"id\":\"{id}\",\"version\":{{version}}}}.")
     } else if summary.is_empty() {

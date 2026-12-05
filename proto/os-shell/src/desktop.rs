@@ -626,6 +626,8 @@ impl Shell {
         if self.desk.expanded.is_some() {
             out.extend(self.render_expanded(vw, vh, cx));
         }
+        // The edit sheet beside the tile it edits (tileedit.rs).
+        out.extend(self.render_tile_edit(vw, vh, cx));
         // Element motion drawn this frame (a marquee pass, a rotation's switch) asked for its next frame.
         if let Some(secs) = self.desk.clock_wake.take() {
             self.desk.motion.wake_in(secs);
