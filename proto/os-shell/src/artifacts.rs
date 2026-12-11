@@ -587,8 +587,9 @@ impl Shell {
             (None, Some(Edit::Rename { .. }), _) => (Icon::Rename, style::muted(), i18n::t("art_rename_hint").to_string()),
             (None, _, Some(m)) if !m.summary.is_empty() => (Icon::Sparkles, style::muted(), m.summary.clone()),
             (None, _, Some(_)) => (Icon::Info, style::faint(), i18n::t("art_hint").to_string()),
-            (None, _, None) => (Icon::Info, style::faint(), i18n::t("art_none_hint").to_string()),
+            (None, _, None) => (Icon::Info, style::faint(), String::new()),
         };
+        let empty = text.is_empty();
         div()
             .h(px(FOOT_H))
             .mt(px(4.0))
@@ -599,7 +600,7 @@ impl Shell {
             .flex()
             .items_center()
             .gap(px(10.0))
-            .child(div().flex_none().w(px(22.0)).flex().justify_center().child(icon(glyph, 12.0, style::faint())))
+            .when(!empty, |d| d.child(div().flex_none().w(px(22.0)).flex().justify_center().child(icon(glyph, 12.0, style::faint()))))
             .child(div().flex_1().min_w_0().truncate().font_family(style::sans()).text_size(px(12.0)).text_color(ink).child(text))
     }
 }

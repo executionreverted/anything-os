@@ -1385,7 +1385,7 @@ impl Shell {
             Step::Lang => div()
                 .flex()
                 .gap(px(10.0))
-                .children([("EN", "English"), ("TR", "Türkçe")].into_iter().enumerate().map(|(i, (code, name))| {
+                .children(["English", "Türkçe"].into_iter().enumerate().map(|(i, name)| {
                     option(o.sel == i)
                         .id(("ob-lang", i))
                         .w(px(180.0))
@@ -1393,7 +1393,6 @@ impl Shell {
                         .px(px(14.0))
                         .items_center()
                         .gap(px(12.0))
-                        .child(mono(10.0, style::muted(), code))
                         .child(sans(16.0, style::text(), name))
                         .on_mouse_down(
                             MouseButton::Left,
@@ -1521,7 +1520,6 @@ impl Shell {
                 };
                 // Turbo was preselected because the machine looked slow (not chosen before).
                 let guessed = onboard::chosen_performance().is_none() && !os_ui::perf::slow_reasons(&os_ui::perf::Machine::read()).is_empty();
-                let note = if !guessed { i18n::t("ob_speed_later").to_string() } else { i18n::t("ob_speed_slow").to_string() };
                 div()
                     .flex()
                     .flex_col()
@@ -1533,7 +1531,7 @@ impl Shell {
                             .child(card(0, "ob_balanced_tag", "ob_balanced_title", "ob_balanced_text"))
                             .child(card(1, "ob_turbo_tag", "ob_turbo_title", "ob_turbo_text")),
                     )
-                    .child(div().flex().items_center().gap(px(8.0)).child(icon(Icon::Info, 13.0, style::faint())).child(sans(12.0, style::muted(), note).flex_1().min_w(px(0.0))))
+                    .when(guessed, |d| d.child(div().flex().items_center().gap(px(8.0)).child(icon(Icon::Info, 13.0, style::faint())).child(sans(12.0, style::muted(), i18n::t("ob_speed_slow")).flex_1().min_w(px(0.0)))))
                     .into_any_element()
             }
             Step::Name => {
@@ -1855,7 +1853,6 @@ impl Shell {
                 if o.brief_made {
                     lines.push((Icon::Clock, i18n::tf("ob_finish_brief", format!("{:02}:{:02}", o.brief_at / 60, o.brief_at % 60))));
                 }
-                lines.push((Icon::Sparkles, i18n::t("ob_finish_orb").to_string()));
                 lines.push((Icon::Settings, i18n::t("ob_finish_again").to_string()));
                 div()
                     .flex()
