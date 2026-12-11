@@ -2,7 +2,8 @@
 //! is drawn as the single dev window (bar, desktop, dock and the panels above it) at 1920x1080 and
 //! 1366x768 (OS_SHELL_SHOT_DIMS=1024x768,1920x1080 picks others):
 //!   OS_SHELL_SHOT=/tmp/shots OS_THEME=paper cargo test shot -- --ignored
-//! Writes `<scene>-<w>.png` per scene. The shell runs on a made-up home under the output folder (its
+//! Writes `<scene>-<w>.png` per scene (screens 800 px tall or less are compact, room.rs). A line
+//! starting `BAR` names a scene whose Island reached into the top bar or the air under it. The shell runs on a made-up home under the output folder (its
 //! config, state and runtime dirs too), with no agent, no compositor and no status sources: each scene
 //! sets the state it shows. `OS_SHELL_SHOT_ONLY=a,b` shoots only the scenes whose names start so.
 use super::*;
@@ -88,11 +89,17 @@ fn shoot(cx: &mut HeadlessAppContext, out: &Path, name: &str, (w, h): (f32, f32)
         frame(cx, handle)?;
     }
     // Under layer-shell the dock's surface is DOCK_H tall at the dock's default size (dockscale.rs
-    // `surface_h` at others): anything above its top is cut there.
+    // `surface_h` at others), held under the bar on a short screen (room.rs `surface_fit`): anything
+    // above its top is cut there.
     let top = cx.update(|cx| window.read_with(cx, |s, _| s.desk.hit.iter().map(|r| r.1).fold(f32::MAX, f32::min)))?;
-    let limit = h - crate::dockscale::surface_h(crate::dockscale::shown());
+    let limit = h - crate::room::surface_fit(crate::dockscale::shown(), h);
     if top < limit {
         eprintln!("CLIP {name}-{}: the Island's top at {top:.0} is above the dock surface's top {limit:.0}", w as u32);
+    }
+    // Nothing above the dock reaches the top bar or the air under it (room.rs).
+    let floor = crate::topbar::BAR_H + crate::room::BAR_GAP;
+    if top < floor {
+        eprintln!("BAR {name}-{}x{}: the Island's top at {top:.0} is above {floor:.0}", w as u32, h as u32);
     }
     let image = cx.update_window(handle, |_, window, cx| {
         window.draw(cx).clear(cx);

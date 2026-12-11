@@ -3,6 +3,7 @@
 //! Selection goes through session/set_config_option. Preferences are stored in
 //! ~/.config/os/agent.json and re-applied to new sessions.
 use crate::i18n::Sentence;
+use crate::room::dense;
 use crate::{home_dir, i18n, style, Shell};
 use gpui::{div, prelude::*, px, AnyElement, Context, MouseButton};
 use serde_json::{json, Value};
@@ -178,9 +179,9 @@ impl Shell {
             .w(px(w))
             .flex()
             .flex_col()
-            .gap(px(16.0))
+            .gap(px(dense(16.0)))
             // No box: the panel is the Island's top segment, which draws the glass.
-            .p(px(20.0))
+            .p(px(dense(20.0)))
             .child(
                 div()
                     .flex()
@@ -245,7 +246,7 @@ impl Shell {
                         .items_center()
                         .gap(px(10.0))
                         .px(px(10.0))
-                        .py(px(5.0))
+                        .py(px(dense(5.0)))
                         .rounded(px(8.0))
                         .cursor_pointer()
                         .hover(|s| s.bg(style::key()))

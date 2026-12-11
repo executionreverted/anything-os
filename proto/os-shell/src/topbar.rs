@@ -40,6 +40,8 @@ use std::time::Duration;
 
 /// Height of the strip (and of the space it reserves at the top of the screen).
 pub const BAR_H: f32 = 56.0;
+/// Below this output width the status keys fold to their glyphs (`Bar::narrow`).
+pub(crate) const NARROW: f32 = 1024.0;
 /// Height of the bar's layer surface: the strip and room for the tallest panel and its shadow.
 pub const SURFACE_H: f32 = 700.0;
 /// The radius a module's highlight has (the panel starts as this pill).
@@ -203,6 +205,9 @@ pub struct Bar {
     focus: FocusHandle,
     /// The bar has its own layer-shell surface (false: embedded in the single dev window).
     own_surface: bool,
+    /// The output is narrower than `NARROW`: the status keys show their glyphs only (values in their
+    /// dropdowns), so the right modules never run into the workspace tabs.
+    narrow: bool,
     panel: Option<Panel>,
     clock: Clock,
     /// Where each module was drawn (window coordinates), for the morph's start and end.
@@ -386,6 +391,7 @@ impl Bar {
             rec_tick: false,
             agent_epoch: std::time::Instant::now(),
             agent_armed: None,
+            narrow: false,
             request: None,
             power_sel: None,
             power_armed: None,
@@ -623,7 +629,8 @@ impl Bar {
         let rects = self.rects.clone();
         key_frame(gpui::ElementId::Name(format!("bar-{m:?}").into()), active)
             .child(icon)
-            .children(text.map(|(t, c)| key_text(t, c)))
+            // Narrow: the glyph alone, unless the value needs the user (red).
+            .children(text.filter(|(_, c)| !self.narrow || *c == style::red()).map(|(t, c)| key_text(t, c)))
             .child(canvas(move |b, _, _| rects.borrow_mut().insert(m, b), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
             .on_mouse_down(
                 MouseButton::Left,
@@ -1051,6 +1058,7 @@ impl Render for Bar {
         }
         let dt = self.clock.tick();
         let vw = f32::from(window.viewport_size().width);
+        self.narrow = vw < NARROW;
         let st = self.hub.read().clone();
         let shell = snap(self.shell.read(cx));
         self.snap = Some(shell.clone());

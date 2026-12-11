@@ -130,7 +130,7 @@ pub(crate) struct Placed {
 pub(crate) const PANEL_MORPH: Preset = Preset::Morph;
 
 /// Gap of a detached segment.
-const DETACH: f32 = 8.0;
+pub(crate) const DETACH: f32 = 8.0;
 /// A new segment buds out of the one below as a pill this wide.
 pub(crate) const BUD_W: f32 = 96.0;
 /// The largest concave fillet at a join.
@@ -469,6 +469,8 @@ pub struct Island {
     pub(crate) stage: Stage,
     /// The panel size scale: base width and the widest panel (`set_scale`).
     scale: (f32, f32),
+    /// How high the stack may rise above the dock's bottom edge (room.rs `reach`; 0: unbounded).
+    reach: f32,
     moving: bool,
     /// The app keys' opacity on the dock (they fade with SNAP as the dock opens).
     pub(crate) keys: Spring,
@@ -507,6 +509,7 @@ impl Island {
             prev_top: None,
             stage: Stage::default(),
             scale: (0.0, 0.0),
+            reach: 0.0,
             moving: false,
             keys: Spring::ratio(Preset::Snap, 1.0),
             breath: Spring::px(Preset::Breath, 0.0),
@@ -546,16 +549,40 @@ impl Island {
         self.scale = (base, max);
     }
 
+    /// How high the stack may rise above the dock's bottom edge (room.rs `reach`), set by the dock each
+    /// frame from the screen it is on.
+    pub(crate) fn set_reach(&mut self, reach: f32) {
+        self.reach = reach;
+    }
+
     /// `t` at its standard size (`os_ui::style::panel_size`) with the dock's corner radius. Without a
     /// scale yet (no dock laid out) it stays as asked.
     fn standard(&self, t: Target) -> Target {
         standard_of(t, self.scale)
     }
 
+    /// `t` held to what is left of the reach above the segments standing under `slot` (their targets),
+    /// on the grid, so no segment rises into the top bar. A panel sizes its content to the room itself
+    /// (room.rs `Shell::stand_h`); this keeps a stack of several inside it.
+    fn fit(&self, slot: Slot, t: Target) -> Target {
+        if self.reach <= 0.0 {
+            return t;
+        }
+        let below: f32 = ORDER
+            .iter()
+            .take_while(|s| **s != slot)
+            .map(|s| &self.segs[*s as usize])
+            .filter(|s| s.live && s.closing.is_none())
+            .map(|s| s.last.h + s.last.gap)
+            .sum();
+        Target { h: fit_h(t.h, self.reach - below - t.gap), ..t }
+    }
+
     /// Sets what a segment wants this frame (None: it closes).
     pub(crate) fn want(&mut self, slot: Slot, t: Option<Target>) {
-        // A panel above the dock takes a standard size (os_ui::style::panel_size) and the dock's corners.
-        let t = t.map(|t| if slot == Slot::Dock { t } else { self.standard(t) });
+        // A panel above the dock takes a standard size (os_ui::style::panel_size) and the dock's corners,
+        // inside the room above the dock.
+        let t = t.map(|t| if slot == Slot::Dock { t } else { self.fit(slot, self.standard(t)) });
         let s = &mut self.segs[slot as usize];
         let Some(t) = t else {
             if s.live && s.closing.is_none() {
@@ -800,6 +827,11 @@ fn standard_of(t: Target, (base, max): (f32, f32)) -> Target {
     let (w, h) = style::panel_size(t.w, t.h, base, max);
     let w = if t.column { t.w.round() } else { w };
     Target { w, h, r: style::RADIUS_STACK, ..t }
+}
+
+/// A segment's height `h` held to `room`, in whole grid steps.
+fn fit_h(h: f32, room: f32) -> f32 {
+    h.min((room.max(0.0) / style::GRID).floor() * style::GRID)
 }
 
 /// One corner of an outline: the sharp vertex and the radius it is rounded with.
@@ -1429,6 +1461,18 @@ mod tests {
         placed
     }
 
+    /// `settle` on a dock whose bottom edge is at `base`.
+    fn settle_at(island: &mut Island, base: f32) -> Vec<Placed> {
+        let mut placed = island.step_in(1.0 / 60.0, FULL, 500.0, base);
+        for _ in 0..600 {
+            if !island.moving {
+                break;
+            }
+            placed = island.step_in(1.0 / 60.0, FULL, 500.0, base);
+        }
+        placed
+    }
+
     #[test]
     fn one_panel_morphs_into_the_next_instead_of_stacking() {
         let mut island = Island::new();
@@ -1497,6 +1541,42 @@ mod tests {
             assert!(between >= 3, "{mode:?}: {widths:?}");
             assert_eq!(*widths.last().unwrap(), 600.0);
         }
+    }
+
+    #[test]
+    fn no_segment_rises_into_the_top_bar() {
+        use crate::{dockscale, room};
+        for h in [720.0, 768.0, 800.0, 900.0, 1080.0] {
+            for pct in [75, 100, 150] {
+                let pct = dockscale::effective(pct, h);
+                let d = dockscale::Dims::new(pct);
+                let band = dockscale::zone(pct);
+                let room = room::panel_room(h, band);
+                let mut island = Island::new();
+                island.set_scale(420.0, 1600.0);
+                island.set_reach(room::reach(room, band));
+                island.want(Slot::Dock, Some(Target::new(420.0, d.closed_h, d.r)));
+                // A panel asking for more than the screen has, alone and on a Plan Strip.
+                for plan in [false, true] {
+                    island.want(Slot::Plan, plan.then(|| Target::new(640.0, 317.0, 24.0).column()));
+                    island.want_top(Some((Top::Settings, Target::new(560.0, 2000.0, 24.0).detached())));
+                    let base = h - dockscale::DOCK_MARGIN;
+                    let placed = settle_at(&mut island, base);
+                    let top = placed.iter().map(|p| p.y).fold(f32::MAX, f32::min);
+                    assert!(top >= room::BAR_GAP + crate::topbar::BAR_H, "{h} {pct} {plan}: the stack's top at {top}");
+                    let seg = placed.iter().find(|p| p.slot == Slot::Top).unwrap();
+                    assert!(seg.h <= room::stand(room, true), "{h} {pct} {plan}: {}", seg.h);
+                    assert_eq!(seg.h % style::GRID, 0.0);
+                }
+            }
+        }
+        // A panel that fits keeps its height.
+        let mut island = Island::new();
+        island.set_scale(420.0, 1600.0);
+        island.set_reach(room::reach(room::panel_room(768.0, 112.0), 112.0));
+        island.want(Slot::Dock, Some(Target::new(420.0, 92.0, 24.0)));
+        island.want_top(Some((Top::Queue, Target::new(560.0, 300.0, 24.0))));
+        assert_eq!(island.segs[Slot::Top as usize].target.unwrap().h, 304.0);
     }
 
     #[test]

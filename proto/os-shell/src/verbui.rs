@@ -13,6 +13,7 @@ use crate::findex::FileHit;
 use crate::fx::Fx;
 use crate::island::{slab_el, Target};
 use crate::keypad;
+use crate::room::dense;
 use crate::launcher::{mono, Entry};
 use crate::verbs::{self, Act, Group, Setting, Verb};
 use crate::i18n::Sentence;
@@ -23,7 +24,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 const W: f32 = 1000.0;
-const H: f32 = 620.0;
+/// The launcher's full height (a room shorter than it is compact, room.rs).
+pub(crate) const H: f32 = 620.0;
 const PAD: f32 = 14.0;
 const KEY: f32 = 56.0;
 const KEY_GAP: f32 = 8.0;
@@ -140,9 +142,9 @@ impl View {
 
 fn row_h(r: &Row) -> f32 {
     match r {
-        Row::Answer(_) => ANS_H,
-        Row::Do(_) => DO_H,
-        Row::Item(_) | Row::AllApps(_) => ROW_H,
+        Row::Answer(_) => dense(ANS_H),
+        Row::Do(_) => dense(DO_H),
+        Row::Item(_) | Row::AllApps(_) => dense(ROW_H),
     }
 }
 
@@ -178,10 +180,9 @@ fn on_agent() -> gpui::Rgba {
 }
 
 impl Shell {
-    /// The Verb Launcher's height: up to 620, less on a short screen.
+    /// The Verb Launcher's height: up to 620, less on a short screen (the room above the dock, room.rs).
     fn verb_h(&self) -> f32 {
-        let vh = if self.desk.view_h > 0.0 { self.desk.view_h } else { 1000.0 };
-        (vh - 150.0).clamp(440.0, H).min(crate::surfaces::DOCK_H - 140.0)
+        H.min(self.stand_h(false))
     }
 
     pub(crate) fn verb_target(&self, vw: f32) -> Target {
@@ -190,7 +191,7 @@ impl Shell {
 
     /// The list's height: the panel less the input, the chips' strip and the footer.
     fn list_budget(&self) -> f32 {
-        self.verb_h() - PAD * 2.0 - FOOT_H - INPUT_H - LIST_GAP - self.island.launcher.strip_h()
+        self.verb_h() - dense(PAD) * 2.0 - dense(FOOT_H) - dense(INPUT_H) - dense(LIST_GAP) - self.island.launcher.strip_h()
     }
 
     /// The rows for the current query (cached until the query, the budget or the sources change).
@@ -284,19 +285,19 @@ impl Shell {
         push(&mut rows, Row::Do(do_line), &mut y);
         y += 6.0;
         for (g, items) in found {
-            if y + HEAD_H + ROW_H > budget {
+            if y + dense(HEAD_H) + dense(ROW_H) > budget {
                 break;
             }
-            let fit = ((budget - y - HEAD_H) / ROW_H).floor().max(0.0) as usize;
+            let fit = ((budget - y - dense(HEAD_H)) / dense(ROW_H)).floor().max(0.0) as usize;
             let shown = items.len().min(fit);
             let total = if g == Group::Apps { apps_total } else { items.len() };
             heads.push((rows.len(), g, total));
-            y += HEAD_H;
+            y += dense(HEAD_H);
             for it in items.into_iter().take(fit) {
                 push(&mut rows, Row::Item(it), &mut y);
             }
             // More apps than listed: a row opens them all.
-            if g == Group::Apps && total > shown && y + ROW_H <= budget {
+            if g == Group::Apps && total > shown && y + dense(ROW_H) <= budget {
                 push(&mut rows, Row::AllApps(total), &mut y);
             }
         }
@@ -360,9 +361,9 @@ impl Shell {
 
     /// How many recents fit under the pads and the readout.
     fn recents_fit(&self) -> usize {
-        let left_h = self.verb_h() - PAD - FOOT_H;
-        let fixed = LABEL_H * 2.0 + KEY * 3.0 + KEY_GAP * 2.0 + READOUT_H + LEFT_GAP * 4.0;
-        (((left_h - fixed) / REC_H).floor().max(0.0) as usize).min(self.island.launcher.recents.len())
+        let left_h = self.verb_h() - dense(PAD) - dense(FOOT_H);
+        let fixed = dense(LABEL_H) * 2.0 + dense(KEY) * 3.0 + dense(KEY_GAP) * 2.0 + dense(READOUT_H) + dense(LEFT_GAP) * 4.0;
+        (((left_h - fixed) / dense(REC_H)).floor().max(0.0) as usize).min(self.island.launcher.recents.len())
     }
 
     /// Enter (or a click) on recent `i`: a project opens in Files, a session loads into the conversation,
@@ -397,7 +398,7 @@ impl Shell {
 
     /// Rows of the all-apps list in view: the list's height less its header.
     fn apps_visible(&self) -> usize {
-        ((self.list_budget() - HEAD_H) / ROW_H).floor().max(1.0) as usize
+        ((self.list_budget() - dense(HEAD_H)) / dense(ROW_H)).floor().max(1.0) as usize
     }
 
     /// Starts app `k` of the all-apps list.
@@ -596,12 +597,12 @@ impl Shell {
         // view.
         let on_recents = l.recent_sel.is_some();
         let strip_h = l.strip_h();
-        let list_top = INPUT_H + strip_h + LIST_GAP;
+        let list_top = dense(INPUT_H) + strip_h + dense(LIST_GAP);
         let (slab_row, slab_y, rh) = if all {
             let shown = apps_n > 0 && sel >= top && sel < top + vis;
-            (shown.then_some(sel), list_top + HEAD_H + sel.saturating_sub(top) as f32 * ROW_H, ROW_H)
+            (shown.then_some(sel), list_top + dense(HEAD_H) + sel.saturating_sub(top) as f32 * dense(ROW_H), dense(ROW_H))
         } else {
-            let (ry, rh) = view.ys.get(sel).copied().unwrap_or((0.0, ROW_H));
+            let (ry, rh) = view.ys.get(sel).copied().unwrap_or((0.0, dense(ROW_H)));
             ((matches!(view.rows.get(sel), Some(Row::Item(_) | Row::AllApps(_))) && !on_recents).then_some(sel), list_top + ry, rh)
         };
         if l.slab.to(slab_row, slab_y) {
@@ -626,14 +627,14 @@ impl Shell {
             .when(slab_row.is_some(), |d| d.child(slab_el(0.0, 0.0, slab_y, rh)))
             .child(self.render_verb_input(&view, cx))
             .when(strip_h > 0.0, |d| d.child(self.render_chips(cx)))
-            .child(div().h(px(LIST_GAP)))
+            .child(div().h(px(dense(LIST_GAP))))
             .child(list);
         let empty = self.island.launcher.query.text().trim().is_empty();
         div()
             .size_full()
             .flex()
             .flex_col()
-            .child(div().flex_1().min_h_0().p(px(PAD)).pb(px(0.0)).flex().gap(px(COL_GAP)).child(left).child(right))
+            .child(div().flex_1().min_h_0().p(px(dense(PAD))).pb(px(0.0)).flex().gap(px(dense(COL_GAP))).child(left).child(right))
             .child(render_footer(all, empty))
             .into_any_element()
     }
@@ -644,7 +645,7 @@ impl Shell {
         let list = l.all_apps_list();
         let title = if l.query.text().trim().is_empty() { "verb_all_apps" } else { "verb_all_matching" };
         let head = div()
-            .h(px(HEAD_H))
+            .h(px(dense(HEAD_H)))
             .flex_none()
             .px(px(12.0))
             .flex()
@@ -663,16 +664,16 @@ impl Shell {
                 let vis = this.apps_visible();
                 let l = &mut this.island.launcher;
                 // dy > 0 is towards the top; whole rows move, the rest waits for the next step.
-                l.wheel_rest -= f32::from(e.delta.pixel_delta(px(ROW_H)).y);
-                let steps = (l.wheel_rest / ROW_H).trunc();
-                l.wheel_rest -= steps * ROW_H;
+                l.wheel_rest -= f32::from(e.delta.pixel_delta(px(dense(ROW_H))).y);
+                let steps = (l.wheel_rest / dense(ROW_H)).trunc();
+                l.wheel_rest -= steps * dense(ROW_H);
                 l.apps_top = crate::launcher::scrolled(l.apps_top, steps as i32, vis, n);
                 cx.stop_propagation();
                 cx.notify();
             }));
         if list.is_empty() {
             rows = rows.child(
-                div().h(px(ROW_H)).px(px(12.0)).flex().items_center().font_family(style::sans()).text_size(px(13.0)).text_color(style::muted()).child(i18n::t("launcher_no_match")),
+                div().h(px(dense(ROW_H))).px(px(12.0)).flex().items_center().font_family(style::sans()).text_size(px(13.0)).text_color(style::muted()).child(i18n::t("launcher_no_match")),
             );
         }
         for (k, e) in list.iter().enumerate().skip(top).take(vis) {
@@ -686,7 +687,7 @@ impl Shell {
     fn all_app_row(&self, k: usize, e: &Arc<Entry>, on: bool, cx: &mut Context<Self>) -> AnyElement {
         let row = div()
             .id(("all-app", k))
-            .h(px(ROW_H))
+            .h(px(dense(ROW_H)))
             .flex_none()
             .px(px(12.0))
             .flex()
@@ -738,7 +739,7 @@ impl Shell {
     /// The "all apps" row under the APPS results.
     fn all_apps_row(&self, i: usize, total: usize, on: bool, cx: &mut Context<Self>) -> AnyElement {
         let label = if self.island.launcher.query.text().trim().is_empty() { "verb_all_apps" } else { "verb_all_matching" };
-        self.verb_row(i, ROW_H, cx)
+        self.verb_row(i, dense(ROW_H), cx)
             .child(div().flex_none().size(px(22.0)).flex().items_center().justify_center().child(icon(Icon::Grid, 16.0, style::muted())))
             .child(div().flex_1().min_w_0().truncate().font_family(style::sans()).text_size(px(14.0)).text_color(style::muted()).child(i18n::t(label)))
             .child(mono(10.0, style::faint(), total.to_string()))
@@ -750,10 +751,12 @@ impl Shell {
         let field = &self.island.launcher.query;
         let query = field.text().to_string();
         let caret = || div().flex_none().w(px(2.0)).h(px(18.0)).bg(style::text());
-        let mut line = div().h(px(INPUT_H)).px(px(12.0)).flex().items_center().gap(px(10.0)).rounded(px(style::RADIUS_KEY)).bg(style::key()).border_1().border_color(style::edge());
+        let mut line = div().h(px(dense(INPUT_H))).px(px(12.0)).flex().items_center().gap(px(10.0)).rounded(px(style::RADIUS_KEY)).bg(style::key()).border_1().border_color(style::edge());
         line = line.child(mono(13.0, style::faint(), "›".into()));
         if query.is_empty() {
-            line = line.child(caret()).child(mono(11.0, style::muted(), i18n::t("verb_placeholder").to_string()));
+            // On a narrow screen the hint gives way to the all-apps key, with an ellipsis.
+            let hint = div().flex_1().min_w_0().truncate().font_family(style::mono()).text_size(px(11.0)).text_color(style::muted()).child(i18n::t("verb_placeholder").to_string());
+            line = line.child(caret()).child(hint);
         } else {
             // A recognised verb is printed as a tag in the action colour, the rest as typed.
             let (verb_word, rest) = match view.verb {
@@ -810,7 +813,7 @@ impl Shell {
             if let Some((_, g, total)) = view.heads.iter().find(|(at, _, _)| *at == i) {
                 list = list.child(
                     div()
-                        .h(px(HEAD_H))
+                        .h(px(dense(HEAD_H)))
                         .px(px(12.0))
                         .flex()
                         .items_end()
@@ -873,7 +876,7 @@ impl Shell {
             Kind::Zone => "ans_k_zone",
             Kind::Colour => "ans_k_colour",
         };
-        let mut row = self.verb_row(i, ANS_H, cx).rounded(px(style::RADIUS_KEY)).border_1().border_color(if on { style::accent() } else { style::edge() }).bg(style::key());
+        let mut row = self.verb_row(i, dense(ANS_H), cx).rounded(px(style::RADIUS_KEY)).border_1().border_color(if on { style::accent() } else { style::edge() }).bg(style::key());
         if let Some(c) = a.swatch {
             row = row.child(div().flex_none().size(px(40.0)).rounded(px(style::RADIUS_KEY)).border_1().border_color(style::edge()).bg(gpui::rgb(c)));
         }
@@ -893,7 +896,7 @@ impl Shell {
 
     fn do_row(&self, i: usize, d: &DoLine, on: bool, cx: &mut Context<Self>) -> AnyElement {
         let ink = on_agent();
-        self.verb_row(i, DO_H, cx)
+        self.verb_row(i, dense(DO_H), cx)
             .rounded(px(style::RADIUS_KEY))
             .bg(style::agent())
             .when(!on, |r| r.opacity(0.86))
@@ -913,7 +916,7 @@ impl Shell {
             Item::Setting(s) => glyph(s.icon),
         };
         let mut row = self
-            .verb_row(i, ROW_H, cx)
+            .verb_row(i, dense(ROW_H), cx)
             .child(div().flex_none().size(px(22.0)).flex().items_center().justify_center().child(lead))
             .child(div().flex_1().min_w_0().truncate().font_family(style::sans()).text_size(px(14.0)).text_color(style::text()).child(it.name()))
             .child(div().flex_none().max_w(px(220.0)).truncate().font_family(style::mono()).text_size(px(10.0)).text_color(style::faint()).child(it.detail()));
@@ -929,9 +932,9 @@ impl Shell {
     /// The left half: the pad, and the readout of the selected row.
     fn render_pads(&self, view: &View, sel: usize, cx: &mut Context<Self>) -> AnyElement {
         let l = &self.island.launcher;
-        let mut grid = div().flex().flex_col().gap(px(KEY_GAP));
+        let mut grid = div().flex().flex_col().gap(px(dense(KEY_GAP)));
         for r in 0..keypad::PADS / keypad::COLS {
-            let mut line = div().flex().gap(px(KEY_GAP));
+            let mut line = div().flex().gap(px(dense(KEY_GAP)));
             for c in 0..keypad::COLS {
                 let pad = r * keypad::COLS + c;
                 line = line.child(self.pad_key(pad, l.pin_entry(pad), cx));
@@ -940,7 +943,7 @@ impl Shell {
         }
         let label = |key: &'static str, keys: &'static str| {
             div()
-                .h(px(LABEL_H))
+                .h(px(dense(LABEL_H)))
                 .flex_none()
                 .flex()
                 .items_center()
@@ -954,7 +957,7 @@ impl Shell {
         let clear = div()
             .id("recents-clear")
             .flex_none()
-            .size(px(LABEL_H))
+            .size(px(dense(LABEL_H)))
             .flex()
             .items_center()
             .justify_center()
@@ -972,12 +975,12 @@ impl Shell {
                 }),
             );
         div()
-            .w(px(LEFT_W))
+            .w(px(dense(LEFT_W)))
             .flex_none()
             .h_full()
             .flex()
             .flex_col()
-            .gap(px(LEFT_GAP))
+            .gap(px(dense(LEFT_GAP)))
             .child(label("verb_pads", "Q–V"))
             .child(grid)
             .child(self.render_readout(view, sel))
@@ -998,7 +1001,7 @@ impl Shell {
             list = list.child(
                 div()
                     .id(("recent", i))
-                    .h(px(REC_H))
+                    .h(px(dense(REC_H)))
                     .flex_none()
                     .px(px(8.0))
                     .flex()
@@ -1032,7 +1035,7 @@ impl Shell {
         let mut key = div()
             .id(("pad", pad))
             .relative()
-            .size(px(KEY))
+            .size(px(dense(KEY)))
             .flex_none()
             .rounded(px(style::RADIUS_KEY))
             .border_1()
@@ -1058,7 +1061,7 @@ impl Shell {
                     .cursor_pointer()
                     .hover(|s| s.bg(style::key_hover()))
                     .child(app_icon(&e, 22.0))
-                    .child(div().max_w(px(KEY - 12.0)).truncate().font_family(style::mono()).text_size(px(8.0)).text_color(style::muted()).child(e.name.sentence()))
+                    .child(div().max_w(px(dense(KEY) - 12.0)).truncate().font_family(style::mono()).text_size(px(8.0)).text_color(style::muted()).child(e.name.sentence()))
                     .on_click(cx.listener(move |this, _e, _w, cx| {
                         this.launch_pad(pad);
                         cx.notify();
@@ -1084,7 +1087,7 @@ impl Shell {
 
     /// The readout: one line, the selected file's type and size (nothing for other rows).
     fn render_readout(&self, view: &View, sel: usize) -> AnyElement {
-        let line = div().h(px(READOUT_H)).flex_none().px(px(12.0)).flex().items_center().gap(px(10.0)).rounded(px(style::RADIUS_KEY));
+        let line = div().h(px(dense(READOUT_H))).flex_none().px(px(12.0)).flex().items_center().gap(px(10.0)).rounded(px(style::RADIUS_KEY));
         let file = match view.rows.get(sel) {
             Some(Row::Item(Item::File(f))) if self.island.launcher.recent_sel.is_none() => Some(f),
             _ => None,
@@ -1213,11 +1216,13 @@ fn render_footer(all: bool, empty: bool) -> AnyElement {
             ("ESC", "verb_k_close"),
         ]
     };
-    let mut foot = div().h(px(FOOT_H)).flex_none().mx(px(PAD)).border_t_1().border_color(style::edge()).flex().items_center().gap(px(16.0)).overflow_hidden();
+    // One line of hints (a hint's keycap is 18 px): on a narrow screen the ones that do not fit wrap onto
+    // a hidden second line, whole, instead of being cut mid-word.
+    let mut line = div().w_full().h(px(18.0)).flex().flex_wrap().items_center().gap_x(px(16.0)).overflow_hidden();
     for &(cap, key) in keys {
-        foot = foot.child(key_hint(cap, i18n::t(key), false));
+        line = line.child(key_hint(cap, i18n::t(key), false));
     }
-    foot.into_any_element()
+    div().h(px(dense(FOOT_H))).flex_none().mx(px(dense(PAD))).border_t_1().border_color(style::edge()).flex().items_center().child(line).into_any_element()
 }
 
 /// An app row being dragged onto a pad.
@@ -1281,8 +1286,34 @@ mod tests {
     #[test]
     fn the_left_column_fits_the_pads_the_readout_and_some_recents() {
         // At the launcher's full height (620) the compact pads leave room for several recent rows.
-        let left_h = H - PAD - FOOT_H;
-        let fixed = LABEL_H * 2.0 + KEY * 3.0 + KEY_GAP * 2.0 + READOUT_H + LEFT_GAP * 4.0;
-        assert!(((left_h - fixed) / REC_H).floor() >= 9.0);
+        let left_h = H - dense(PAD) - dense(FOOT_H);
+        let fixed = dense(LABEL_H) * 2.0 + dense(KEY) * 3.0 + dense(KEY_GAP) * 2.0 + dense(READOUT_H) + dense(LEFT_GAP) * 4.0;
+        assert!(((left_h - fixed) / dense(REC_H)).floor() >= 9.0);
+    }
+
+    #[test]
+    fn the_launcher_fits_the_room_and_its_pads_fit_the_launcher() {
+        use crate::{dockscale, room};
+        let c = os_ui::style::compact;
+        for h in [720.0, 768.0, 800.0, 900.0, 1080.0] {
+            for pct in [75, 100, 150] {
+                let band = dockscale::zone(dockscale::effective(pct, h));
+                let room = room::panel_room(h, band);
+                let stand = room::stand(room, false);
+                // verb_h: the full height where the room has it, else the room.
+                let verb_h = H.min(stand);
+                assert!(verb_h <= stand && (verb_h / os_ui::style::GRID).ceil() * os_ui::style::GRID <= stand, "{h} {pct}");
+                // Short of the full height the density is compact, and the pads and the readout still fit.
+                let compact = room::compact_for(room);
+                assert_eq!(compact, verb_h < H, "{h} {pct}");
+                let d = |v: f32| if compact { c(v) } else { v };
+                let left_h = verb_h - d(PAD) - d(FOOT_H);
+                let fixed = d(LABEL_H) * 2.0 + d(KEY) * 3.0 + d(KEY_GAP) * 2.0 + d(READOUT_H) + d(LEFT_GAP) * 4.0;
+                assert!(left_h >= fixed + d(REC_H) * 2.0, "{h} {pct}: {left_h} < {fixed}");
+                // The list keeps the DO row and a group of rows.
+                let list = verb_h - d(PAD) * 2.0 - d(FOOT_H) - d(INPUT_H) - d(LIST_GAP);
+                assert!(list >= d(DO_H) + d(HEAD_H) + d(ROW_H) * 4.0, "{h} {pct}: {list}");
+            }
+        }
     }
 }

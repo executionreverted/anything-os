@@ -41,8 +41,10 @@ const MORE_H: f32 = 20.0;
 const LANE_GAP: f32 = 6.0;
 const RAIL_MIN: f32 = 56.0;
 const EMPTY_H: f32 = 44.0;
-/// Room for the lanes: the Queue and the dock under it stay inside the dock surface (DOCK_H 760).
+/// Room for the lanes on a tall screen; a short one holds them to the room above the dock (room.rs).
 const LANES_MAX_H: f32 = 500.0;
+/// The Queue around its lanes: the pads and the header.
+const CHROME_H: f32 = 2.0 * PAD + HEAD_H + 8.0;
 const NUMERAL: f32 = 30.0;
 const KEY_W: f32 = 30.0;
 const KEY_H: f32 = 24.0;
@@ -73,7 +75,7 @@ impl Lane {
     }
 
     fn row_h(self) -> f32 {
-        if self == Lane::Fyi { FYI_H } else { ROW_H }
+        crate::room::dense(if self == Lane::Fyi { FYI_H } else { ROW_H })
     }
 }
 
@@ -301,6 +303,11 @@ pub(crate) fn walk(sel: usize, n: usize, d: i32) -> usize {
         return 0;
     }
     (sel as i64 + d as i64).clamp(0, n as i64 - 1) as usize
+}
+
+/// The lanes' budget when a panel standing on the dock may be `stand` tall (room.rs).
+fn lanes_budget(stand: f32) -> f32 {
+    LANES_MAX_H.min(stand - CHROME_H)
 }
 
 /// How many rows of each lane show within `budget` px: every lane with tickets gets one, then the
@@ -590,6 +597,11 @@ impl Shell {
         out
     }
 
+    /// The lanes' height budget: `LANES_MAX_H`, held to the room above the dock less the Queue's chrome.
+    fn lanes_max_h(&self) -> f32 {
+        lanes_budget(self.stand_h(false))
+    }
+
     /// The stack as drawn: the bundled items and how many of each lane show.
     fn queue_items(&self) -> (Vec<Item>, [usize; 4], [usize; 4]) {
         let items = bundle(self.tickets(), &crate::home_dir().to_string_lossy());
@@ -601,7 +613,7 @@ impl Shell {
         for it in &items {
             per_lane[it.lane as usize] += 1;
         }
-        let shown = visible(per_lane, LANES_MAX_H);
+        let shown = visible(per_lane, self.lanes_max_h());
         let mut out = Vec::new();
         let mut taken = [0usize; 4];
         for it in items {
@@ -621,7 +633,7 @@ impl Shell {
             return None;
         }
         let (items, _, per_lane) = self.queue_items();
-        let h = 2.0 * PAD + HEAD_H + 8.0 + lanes_h(&items, per_lane);
+        let h = CHROME_H + lanes_h(&items, per_lane);
         Some(Target::new((vw - 120.0).min(W), h, style::RADIUS_BODY))
     }
 
@@ -1143,6 +1155,22 @@ mod tests {
         let used: f32 = (0..4).map(|l| (v[l] as f32 * LANES[l].row_h() + if v[l] < [6, 4, 4, 8][l] { MORE_H } else { 0.0 }).max(RAIL_MIN) + LANE_GAP).sum();
         assert!(used <= LANES_MAX_H, "{used}");
         assert_eq!(visible([0, 0, 0, 0], 100.0), [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn the_queue_stays_inside_the_room_above_the_dock() {
+        for h in [720.0, 768.0, 800.0, 900.0, 1080.0] {
+            for pct in [75, 100, 150] {
+                let band = crate::dockscale::zone(crate::dockscale::effective(pct, h));
+                let stand = crate::room::stand(crate::room::panel_room(h, band), false);
+                let budget = lanes_budget(stand);
+                assert!(budget <= LANES_MAX_H && CHROME_H + budget <= stand, "{h} {pct}: {budget}");
+                // A full Queue's lanes take no more than the budget.
+                let v = visible([6, 4, 4, 8], budget);
+                let used: f32 = (0..4).map(|l| (v[l] as f32 * LANES[l].row_h() + if v[l] < [6, 4, 4, 8][l] { MORE_H } else { 0.0 }).max(RAIL_MIN) + LANE_GAP).sum();
+                assert!(used <= budget, "{h} {pct}: {used} > {budget}");
+            }
+        }
     }
 
     #[test]

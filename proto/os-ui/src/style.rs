@@ -651,6 +651,15 @@ pub const HERO: f32 = 88.0;
 
 /// The layout grid: 8 px base.
 pub const GRID: f32 = 8.0;
+/// The compact density of short screens: row heights, pads, gaps and key sizes at this share, on
+/// whole `GRID / 4` steps (`compact`). Text keeps its size.
+pub const COMPACT: f32 = 0.85;
+
+/// A row height, pad, gap or key size `v` at the compact density (see `COMPACT`).
+pub fn compact(v: f32) -> f32 {
+    let step = GRID / 4.0;
+    (v * COMPACT / step).round() * step
+}
 /// Module corner radius (tiles, menus, trays, panels): small and machined.
 pub const RADIUS: f32 = 6.0;
 /// The detail panel.
@@ -701,6 +710,18 @@ mod tests {
         // A narrow screen: never past the widest step it has room for.
         assert_eq!(panel_size(800.0, 36.0, base, 700.0).0, 630.0);
         assert_eq!(panel_size(800.0, 36.0, base, 300.0).0, 420.0);
+    }
+
+    #[test]
+    fn compact_values_are_smaller_on_quarter_grid_steps() {
+        // A hairline gap stays as it is.
+        assert_eq!(compact(6.0), 6.0);
+        for v in [12.0, 14.0, 22.0, 28.0, 36.0, 40.0, 44.0, 48.0, 56.0] {
+            let c = compact(v);
+            assert!(c < v && c >= v * 0.75, "{v} → {c}");
+            assert_eq!(c % (GRID / 4.0), 0.0, "{v} → {c}");
+        }
+        assert_eq!((compact(36.0), compact(48.0), compact(56.0)), (30.0, 40.0, 48.0));
     }
 
     /// WCAG 2 relative luminance of 0xRRGGBB.

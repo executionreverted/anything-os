@@ -161,8 +161,9 @@ pub struct Desktop {
     pub(crate) dock_region: Option<Vec<[i32; 4]>>,
     /// The dock's resize handles: Alt held, the pointer on a handle, a drag (dockscale.rs).
     pub(crate) dock_resize: crate::dockscale::Resize,
-    /// The dock scale the dock surface's exclusive zone and height were last set for (dockscale.rs).
-    pub(crate) dock_applied: Option<u8>,
+    /// The dock scale and the surface height the dock surface's exclusive zone and height were last set
+    /// for (dockscale.rs, room.rs `surface_fit`).
+    pub(crate) dock_applied: Option<(u8, f32)>,
     pub(crate) shelf_hover: bool,
     /// The window shelf rising out of the Island and sinking back (dock.rs).
     pub(crate) shelf: os_ui::motion::Presence,
@@ -571,6 +572,10 @@ impl Shell {
         let open = self.desk.expanded.as_ref().map(|e| e.id.clone());
         let mode = self.desk.motion.mode;
         let held_lift = dragging.as_ref().and_then(|(d, _, _)| self.desk.motion.tiles.get(d)).map_or(0.0, |m| m.lift.get());
+        // The tiles at rest stand in the grid's view: the screen down to the room above the dock (`bottom`).
+        // A tile further down is reached by scrolling; it eases out at that edge and is cut there, so it
+        // never runs under the dock on a short screen.
+        let (grid_at, mut in_view) = (out.len(), Vec::new());
         for p in placed.iter() {
             let id = &p.id;
             let (tx, ty, tw, th) = slot(p.col, p.row, p.w, p.h);
@@ -633,24 +638,26 @@ impl Shell {
                 continue;
             }
             self.motion_ambient(id, &mut d, held_lift);
-            if open.as_ref() != Some(id) {
-                // Easing in or out at the viewport's edges (a function of the scroll: no frames of its own).
-                let m = crate::deskmotion::scroll_morph(d.y, d.h, vh, mode);
+            let expanded = open.as_ref() == Some(id);
+            if !expanded {
+                // Easing in or out at the view's edges (a function of the scroll: no frames of its own).
+                let m = crate::deskmotion::scroll_morph(d.y, d.h, bottom, mode);
                 d.grow -= m.inset;
                 d.y += m.dy;
                 d.opacity *= m.alpha;
             }
-            if d.opacity <= 0.001 || d.y > vh || d.y + d.h < 0.0 {
+            if d.opacity <= 0.001 || d.y > if expanded { vh } else { bottom } || d.y + d.h < 0.0 {
                 continue;
             }
-            out.push(self.render_tile(id, &d, cx));
+            let layer = if expanded { &mut out } else { &mut in_view };
+            layer.push(self.render_tile(id, &d, cx));
             if let Some(phase) = glow_phase.filter(|_| glowing.contains(id)) {
-                out.extend(crate::presence::edge_light((d.x, d.y, d.w, d.h), phase, style::text()));
+                layer.extend(crate::presence::edge_light((d.x, d.y, d.w, d.h), phase, style::text()));
             }
             // The composer is preparing this tile's workspace: its edge breathes once a second.
             if composing.is_some() && self.tile_ws(id) == composing {
                 let lit = os_ui::look::look().turbo || chrono::Utc::now().timestamp() % 2 == 0;
-                out.push(
+                layer.push(
                     div()
                         .absolute()
                         .left(px(d.x))
@@ -664,6 +671,7 @@ impl Shell {
                 );
             }
         }
+        out.insert(grid_at, div().absolute().top_0().left_0().w(px(vw)).h(px(bottom)).overflow_hidden().children(in_view).into_any_element());
         out.extend(on_top);
         // The widget held out of the catalog: its preview under the pointer, over everything.
         if let Some(p) = self.desk.placing.as_ref() {

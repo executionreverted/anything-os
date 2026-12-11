@@ -41,8 +41,8 @@ const PICK_ROW: f32 = 36.0;
 const PICK_HEAD: f32 = 30.0;
 /// The settings panel's height until it has been measured once.
 const SETTINGS_GUESS: f32 = 420.0;
-/// The tallest the settings panel stands: with the dock under it, it stays inside the dock surface
-/// (surfaces.rs DOCK_H 760); a longer panel scrolls inside this.
+/// The tallest the settings panel stands on a tall screen; a short one holds it to the room above the
+/// dock (room.rs). A longer panel scrolls inside this.
 const SETTINGS_MAX_H: f32 = 600.0;
 
 /// Key places on the closed dock: the keys split evenly around the orb, so an odd count gets one
@@ -178,6 +178,11 @@ impl Shell {
         (c.closed, c.w)
     }
 
+    /// The tallest the settings panel stands: `SETTINGS_MAX_H`, held to the room above the dock.
+    fn settings_max_h(&self) -> f32 {
+        SETTINGS_MAX_H.min(self.stand_h(true))
+    }
+
     /// 0 = closed dock, 1 = fully open input (follows the dock's width morph; a column widened for the
     /// strip stays at 1).
     fn input_openness(&self) -> f32 {
@@ -227,7 +232,7 @@ impl Shell {
             return Some((Top::Launcher, self.launcher_target(vw)));
         }
         if self.settings_open {
-            let h = Some(self.island.settings_h.get()).filter(|h| *h > 0.0).unwrap_or(SETTINGS_GUESS).min(SETTINGS_MAX_H);
+            let h = Some(self.island.settings_h.get()).filter(|h| *h > 0.0).unwrap_or(SETTINGS_GUESS).min(self.settings_max_h());
             return Some((Top::Settings, Target::new((vw - 120.0).min(560.0), h, style::RADIUS_BODY).detached()));
         }
         let picks = self.picks().len();
@@ -257,10 +262,14 @@ impl Shell {
         self.desk.dock_hover = self.desk.dock_pointer.get(Instant::now());
         // The panels' glass follows the theme's window opacity (Settings > Appearance) at the next frame.
         os_ui::look::refresh();
-        let (center, base) = (vw / 2.0, vh - 24.0);
+        let (center, base) = (vw / 2.0, vh - dockscale::DOCK_MARGIN);
         // The dock's size (dockscale.rs): the setting, held to what the screen has room for.
         let screen_h = if self.desk.view_h > 0.0 { self.desk.view_h } else { vh };
         dockscale::set_shown(dockscale::effective(os_ui::look::look().dock_scale, screen_h));
+        // The room above the dock (room.rs): every segment stays inside it, and a short screen is compact.
+        let (band, room) = (dockscale::zone_now(), self.panel_room());
+        self.island.set_reach(crate::room::reach(room, band));
+        crate::room::set_compact(crate::room::compact_for(room));
         let dims = self.dock_dims();
         let (closed_w, full_w) = self.dock_widths(vw);
         // The panels' size scale stands on the dock up to its default size; a bigger dock keeps the
@@ -435,7 +444,7 @@ impl Shell {
             Top::Settings => {
                 let measured = self.island.settings_h.clone();
                 let panel = self.render_settings(w, cx);
-                // The panel's own height is measured (the inner column); past SETTINGS_MAX_H it scrolls.
+                // The panel's own height is measured (the inner column); past `settings_max_h` it scrolls.
                 let inner = div()
                     .relative()
                     .w(px(w))
@@ -464,7 +473,7 @@ impl Shell {
                 div()
                     .id("settings-scroll")
                     .w(px(w))
-                    .max_h(px(SETTINGS_MAX_H))
+                    .max_h(px(self.settings_max_h()))
                     .overflow_y_scroll()
                     .child(inner)
                     .into_any_element()
@@ -588,9 +597,9 @@ impl Shell {
     /// tiles and windows) and a soft cold light spilling from the input line down to the screen's edge.
     /// The line sits under the input's last row and brightens while files are dragged over the shell.
     fn render_input_glow(&self, vw: f32, vh: f32, dock_h: f32, rows: usize, openness: f32, dragging: bool) -> Vec<AnyElement> {
-        let line_y = vh - 24.0 - dock_h / 2.0 + rows as f32 * INPUT_ROW / 2.0 + 5.0;
+        let line_y = vh - dockscale::DOCK_MARGIN - dock_h / 2.0 + rows as f32 * INPUT_ROW / 2.0 + 5.0;
         let (line_x, line_w) = glow_span(vw, self.desk.dock_full_w);
-        let scrim_h = dock_h + 24.0 + 10.0 + crate::voice::PANEL_H + 60.0;
+        let scrim_h = dock_h + dockscale::DOCK_MARGIN + 10.0 + crate::voice::PANEL_H + 60.0;
         let scrim = div()
             .absolute()
             .left_0()
@@ -1123,6 +1132,26 @@ mod tests {
                 assert_eq!(c.input, alone.input);
                 // Centred on one axis with 60 px to the screen's edges at least.
                 assert!(c.w <= (vw - 120.0).max(c.input), "{vw} {cells}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_settings_panel_and_the_picker_stay_inside_the_room() {
+        use crate::room;
+        for h in [720.0, 768.0, 800.0, 900.0, 1080.0] {
+            for pct in [75, 100, 150] {
+                let pct = dockscale::effective(pct, h);
+                let (band, d) = (dockscale::zone(pct), Dims::new(pct));
+                let room = room::panel_room(h, band);
+                // Settings: detached on the closed dock, held to the room (it scrolls past it).
+                let settings = SETTINGS_MAX_H.min(room::stand(room, true));
+                let top = h - dockscale::DOCK_MARGIN - d.closed_h - island::DETACH - settings;
+                assert!(top >= crate::topbar::BAR_H + room::BAR_GAP, "{h} {pct}: settings' top at {top}");
+                // The @ picker at its most rows on the open input with three lines typed.
+                let picker = 12.0 + PICK_HEAD + crate::mention::MAX_PICKS as f32 * PICK_ROW;
+                let input = OPEN_H + 2.0 * INPUT_ROW;
+                assert!(input + picker <= room::reach(room, band), "{h} {pct}");
             }
         }
     }

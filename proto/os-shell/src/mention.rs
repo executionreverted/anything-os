@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 /// Rows the `@` picker lists.
-const MAX_PICKS: usize = 8;
+pub(crate) const MAX_PICKS: usize = 8;
 
 const FILES_HEAD: &str = "[Files the user attached; read them with your tools if needed]";
 /// The block that lists attached images: `prompt_blocks` sends each one as an image too.

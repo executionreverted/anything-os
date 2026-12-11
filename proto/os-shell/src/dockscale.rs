@@ -24,6 +24,8 @@ pub(crate) const SURFACE_DEFAULT: f32 = 760.0;
 /// The band reaches this far above the closed dock's bottom edge, less than the 24 px margin under it
 /// (the dock's top 4 px stand over the windows' area, as they always did).
 const ZONE_OVER_DOCK: i32 = 20;
+/// The air under the dock, down to the screen's bottom edge (the Island's base, dock.rs).
+pub(crate) const DOCK_MARGIN: f32 = 24.0;
 /// A handle's side.
 pub(crate) const HANDLE: f32 = 22.0;
 /// Alt held longer than this without word from the compositor is taken as a lost release.
@@ -105,6 +107,12 @@ impl Dims {
 /// The band the dock reserves at the bottom of the screen at `pct`: windows tile above it.
 pub(crate) fn zone(pct: u8) -> f32 {
     Dims::new(pct).closed_h + ZONE_OVER_DOCK as f32
+}
+
+/// How far the closed dock's top stands over its band (the same at every scale): a panel standing on
+/// it starts this much higher (room.rs).
+pub(crate) fn rise() -> f32 {
+    DOCK_MARGIN - ZONE_OVER_DOCK as f32
 }
 
 /// How much taller the band is than at the default size (negative when smaller).
@@ -449,7 +457,8 @@ mod tests {
             assert_eq!(surface_h(pct) - zone(pct), SURFACE_DEFAULT - ZONE_DEFAULT, "{pct}");
             // The closed dock (24 px above the screen's edge) stands inside its band, but for 4 px.
             let d = Dims::new(pct);
-            assert_eq!(24.0 + d.closed_h - zone(pct), 4.0, "{pct}");
+            assert_eq!(DOCK_MARGIN + d.closed_h - zone(pct), 4.0, "{pct}");
+            assert_eq!(rise(), 4.0);
         }
     }
 

@@ -32,6 +32,7 @@
 //! the one row is "New workspace": a name, then an empty workspace (newws.rs) is written and the widget
 //! added to it. A press on an app workspace never becomes a drag (there is no grid to drop on).
 use crate::island::Target;
+use crate::room::dense;
 use crate::segments::keycap;
 use crate::i18n::Sentence;
 use crate::workspaces::WsDef;
@@ -61,8 +62,10 @@ const MAX_H: f32 = 820.0;
 /// Room the dock, its caption tabs and the gap take at the bottom of the dock layer surface.
 const DOCK_RESERVE: f32 = 170.0;
 
-fn catalog_height(vh: f32) -> f32 {
-    (vh - 150.0).clamp(360.0, MAX_H).min(crate::surfaces::DOCK_H - DOCK_RESERVE)
+/// The panel's height on a screen `vh` tall whose room above the dock holds a detached panel `stand`
+/// tall (room.rs): on a short screen the room decides, so it never reaches the top bar.
+fn catalog_height(vh: f32, stand: f32) -> f32 {
+    (vh - 150.0).clamp(360.0, MAX_H).min(crate::surfaces::DOCK_H - DOCK_RESERVE).min(stand)
 }
 
 /// One widget's preview at one size: what os-mcp expanded (the view) and the data it binds.
@@ -678,10 +681,9 @@ impl Shell {
 
     /// The panel's height: the screen less the top bar, the dock and some air, and never taller than
     /// the dock layer surface leaves above the dock (a taller panel was cut at the surface's top edge,
-    /// with the desktop showing through).
+    /// with the desktop showing through), nor than the room above the dock (room.rs).
     fn catalog_h(&self) -> f32 {
-        let vh = if self.desk.view_h > 0.0 { self.desk.view_h } else { 1000.0 };
-        catalog_height(vh)
+        catalog_height(self.screen_h(), self.stand_h(true))
     }
 
     /// A grid size in px on this desktop (the columns follow the screen; rows are fixed).
@@ -708,7 +710,7 @@ impl Shell {
                 .gap(px(1.0))
                 .child(crate::field::view(&c.query, style::sans(), 14.0, style::text(), Some(div().flex_none().w(px(2.0)).h(px(14.0)).bg(style::text()).into_any_element())))
         };
-        let search = div().h(px(HEAD_H)).flex().items_center().gap(px(10.0)).child(icon(Icon::Search, 14.0, style::muted())).child(query);
+        let search = div().h(px(dense(HEAD_H))).flex().items_center().gap(px(10.0)).child(icon(Icon::Search, 14.0, style::muted())).child(query);
 
         // The categories: all, then each with how many widgets it has.
         let mut cats = div().flex().flex_col().pt(px(8.0));
@@ -719,7 +721,7 @@ impl Shell {
             cats = cats.child(
                 div()
                     .id(SharedString::from(format!("cat-{}", i.map_or(-1, |i| i as i64))))
-                    .h(px(CAT_H))
+                    .h(px(dense(CAT_H)))
                     .px(px(10.0))
                     .flex()
                     .items_center()
@@ -749,8 +751,8 @@ impl Shell {
         // The widgets.
         let shown: Vec<(Entry, String)> = c.shown().into_iter().map(|e| (e.clone(), c.size_of(e).to_string())).collect();
         let (sel, adding, loading) = (c.sel, c.adding.clone(), c.loading);
-        let grid_h = h - PAD * 2.0 - FOOT_H;
-        let mut grid = div().id("catalog-grid").track_scroll(&c.scroll).flex_1().min_w_0().h(px(grid_h)).overflow_y_scroll().flex().flex_wrap().gap(px(CARD_GAP)).pr(px(8.0));
+        let grid_h = h - dense(PAD) * 2.0 - dense(FOOT_H);
+        let mut grid = div().id("catalog-grid").track_scroll(&c.scroll).flex_1().min_w_0().h(px(grid_h)).overflow_y_scroll().flex().flex_wrap().gap(px(dense(CARD_GAP))).pr(px(8.0));
         if shown.is_empty() {
             let line = if loading {
                 i18n::t("cat_loading").to_string()
@@ -775,7 +777,7 @@ impl Shell {
 
         // Keys, the last error, and where the last widget went.
         let hint = |keys: &[&str], what: &'static str| div().flex().items_center().gap(px(4.0)).children(keys.iter().map(|k| keycap(k))).child(mono(9.0, style::faint(), i18n::t(what).to_string()).pl(px(4.0)));
-        let foot = div().h(px(FOOT_H)).flex().items_end().gap(px(18.0));
+        let foot = div().h(px(dense(FOOT_H))).flex().items_end().gap(px(18.0));
         let mut foot = match choice.as_ref().map(|c| &c.step) {
             Some(Step::List { .. }) => foot.child(hint(&["1-9"], "cat_k_choose")).child(hint(&["↑", "↓"], "cat_k_move")).child(hint(&["ENTER"], "cat_k_add")).child(hint(&["ESC"], "cat_k_back")),
             Some(Step::Name { .. }) => foot.child(hint(&["ENTER"], "cat_k_create")).child(hint(&["ESC"], "cat_k_back")),
@@ -809,10 +811,10 @@ impl Shell {
         }
         div()
             .size_full()
-            .p(px(PAD))
+            .p(px(dense(PAD)))
             .flex()
             .flex_col()
-            .child(div().flex_1().min_h_0().flex().gap(px(PAD)).child(side).child(div().w(px(1.0)).h_full().bg(style::edge())).child(right))
+            .child(div().flex_1().min_h_0().flex().gap(px(dense(PAD))).child(side).child(div().w(px(1.0)).h_full().bg(style::edge())).child(right))
             .child(foot)
             .into_any_element()
     }
@@ -826,7 +828,7 @@ impl Shell {
             let ink = if on { style::text() } else { style::muted() };
             div()
                 .id(SharedString::from(id))
-                .h(px(CAT_H))
+                .h(px(dense(CAT_H)))
                 .px(px(10.0))
                 .flex()
                 .items_center()
@@ -875,7 +877,7 @@ impl Shell {
             // The name field: the search line's text and caret on a key-coloured row.
             Step::Name { text } => {
                 let field = div()
-                    .h(px(CAT_H))
+                    .h(px(dense(CAT_H)))
                     .px(px(10.0))
                     .flex()
                     .items_center()
@@ -1018,7 +1020,7 @@ impl Shell {
             .text_color(style::text())
             .child(e.name.clone())
             .when(!about.is_empty(), |d| d.tooltip(tip(about)));
-        let caption = div().h(px(CAPTION_H)).flex().items_center().gap(px(10.0)).child(name).child(sizes);
+        let caption = div().h(px(dense(CAPTION_H))).flex().items_center().gap(px(10.0)).child(name).child(sizes);
         div().flex_none().w(px(w.max(260.0))).flex().flex_col().gap(px(10.0)).child(frame).child(caption).into_any_element()
     }
 }
@@ -1036,10 +1038,16 @@ mod tests {
 
     #[test]
     fn the_panel_fits_in_the_dock_surface_on_every_screen() {
-        for vh in [600.0, 800.0, 1080.0, 1440.0, 2160.0] {
-            let h = catalog_height(vh);
-            assert!(h + DOCK_RESERVE <= crate::surfaces::DOCK_H, "{vh}: {h}");
-            assert!(h >= 360.0 || vh < 510.0);
+        for vh in [600.0, 720.0, 768.0, 800.0, 900.0, 1080.0, 1440.0, 2160.0] {
+            for pct in [75, 100, 150] {
+                let band = crate::dockscale::zone(crate::dockscale::effective(pct, vh));
+                let stand = crate::room::stand(crate::room::panel_room(vh, band), true);
+                let h = catalog_height(vh, stand);
+                assert!(h + DOCK_RESERVE <= crate::surfaces::DOCK_H, "{vh}: {h}");
+                // Inside the room above the dock: never up to the top bar.
+                assert!(h <= stand, "{vh} {pct}: {h} > {stand}");
+                assert!(h >= 360.0 || vh < 768.0, "{vh} {pct}: {h}");
+            }
         }
     }
 

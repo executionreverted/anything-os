@@ -326,20 +326,23 @@ impl Shell {
     }
 
     /// The dock surface takes the dock's size once it settles (not during a handle drag, which grows the
-    /// dock inside the surface it has): the exclusive zone windows tile above, and the surface's height.
+    /// dock inside the surface it has): the exclusive zone windows tile above, and the surface's height,
+    /// held under the top bar on a short screen (room.rs `surface_fit`; it follows a resolution change).
     fn apply_dock_scale(&mut self, window: &mut Window) {
-        if self.dock_window.is_none() || self.desk.dock_resize.drag.is_some() {
+        // The screen's height comes from the desktop surface's first frame.
+        if self.dock_window.is_none() || self.desk.dock_resize.drag.is_some() || self.desk.view_h <= 0.0 {
             return;
         }
         let scale = crate::dockscale::shown();
-        if self.desk.dock_applied == Some(scale) {
+        let h = crate::room::surface_fit(scale, self.screen_h());
+        if self.desk.dock_applied == Some((scale, h)) {
             return;
         }
-        self.desk.dock_applied = Some(scale);
-        log::info!("[dock] scale {scale}%: band {} px, surface {} px", crate::dockscale::zone(scale), crate::dockscale::surface_h(scale));
+        self.desk.dock_applied = Some((scale, h));
+        log::info!("[dock] scale {scale}%: band {} px, surface {h} px", crate::dockscale::zone(scale));
         window.set_exclusive_zone(px(crate::dockscale::zone(scale)));
         let width = window.viewport_size().width;
-        window.resize(size(width, px(crate::dockscale::surface_h(scale))));
+        window.resize(size(width, px(h)));
     }
 
     fn render_root(&mut self, part: Part, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -553,7 +556,8 @@ impl Shell {
 
 /// The dock layer surface's height at the dock's default size: everything the Island grows into above
 /// the dock must fit in it. It grows and shrinks with the dock's band (dockscale.rs `surface_h`), so the
-/// room above the dock is this less the band (112 px at the default size) at every dock scale.
+/// room above the dock is this less the band (112 px at the default size) at every dock scale. A short
+/// screen holds it under the top bar (room.rs `surface_fit`).
 pub(crate) const DOCK_H: f32 = crate::dockscale::SURFACE_DEFAULT;
 
 pub(crate) fn open_windows(cx: &mut App, shell: Entity<Shell>) {
@@ -627,8 +631,9 @@ fn open_layer_windows(cx: &mut App, shell: Entity<Shell>) -> bool {
     // The dock opens at the size settings.json gives it (dockscale.rs): its band and its height.
     let scale = crate::dockscale::effective(os_ui::look::look().dock_scale, f32::from(screen.height));
     crate::dockscale::set_shown(scale);
+    let dock_h = crate::room::surface_fit(scale, f32::from(screen.height));
     let dock = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(0.0), px(0.0)), size(screen.width, px(crate::dockscale::surface_h(scale)))))),
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(0.0), px(0.0)), size(screen.width, px(dock_h))))),
         kind: WindowKind::LayerShell(LayerShellOptions {
             namespace: "os-dock".into(),
             layer: Layer::Top,
@@ -647,7 +652,7 @@ fn open_layer_windows(cx: &mut App, shell: Entity<Shell>) -> bool {
             shell.dock_window = Some(handle);
             // A new surface has no region yet: the first frame sends it.
             shell.desk.dock_region = None;
-            shell.desk.dock_applied = Some(scale);
+            shell.desk.dock_applied = Some((scale, dock_h));
             shell.input_window = Some(handle);
         });
         cx.new(|_| DockView { shell: s, wake: None, last_frame: Instant::now() })

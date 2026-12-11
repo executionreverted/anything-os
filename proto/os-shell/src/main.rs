@@ -113,6 +113,7 @@ mod present;
 mod presence;
 mod rail;
 mod reminders;
+mod room;
 mod jobs;
 mod rules;
 mod segments;
