@@ -4281,6 +4281,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "os-hw"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "os-keybinds"
 version = "0.1.0"
 dependencies = [
@@ -4356,6 +4363,7 @@ dependencies = [
  "os-docs",
  "os-fx",
  "os-genui",
+ "os-hw",
  "os-keybinds",
  "os-logic",
  "os-memory",

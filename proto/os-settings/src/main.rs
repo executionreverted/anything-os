@@ -182,13 +182,7 @@ const FIELDS: [Field; 31] = {
 };
 
 /// Pending display change per monitor.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Pick {
-    pub w: u32,
-    pub h: u32,
-    pub rate: f64,
-    pub scale: f64,
-}
+pub use os_hw::display::Pick;
 
 pub type Msg = Option<Result<String, String>>;
 

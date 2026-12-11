@@ -76,16 +76,8 @@ pub fn precheck(new: &str, again: &str) -> Result<(), Outcome> {
     Ok(())
 }
 
-/// Overwrites the bytes of a String that held a password, then clears it.
-pub fn wipe(s: &mut String) {
-    // SAFETY: zero bytes are valid UTF-8; the string is cleared right after.
-    for b in unsafe { s.as_bytes_mut() } {
-        // SAFETY: a valid, aligned &mut u8.
-        unsafe { std::ptr::write_volatile(b, 0) };
-    }
-    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
-    s.clear();
-}
+/// Overwrites the bytes of a String that held a password, then clears it (os-hw's, shared with Wi-Fi).
+pub use os_hw::wipe;
 
 /// Sets the first password: no current one, the new one twice on the helper's stdin. Blocks (run it
 /// off the UI thread).

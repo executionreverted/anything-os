@@ -1,27 +1,13 @@
 //! Network status for the bar (NetworkManager through nmcli): the active link, the Wi-Fi radio and,
 //! while the panel is open, the visible networks. `nmcli monitor` drives re-reads; a Wi-Fi link's
-//! signal (which NetworkManager does not announce) is re-read every 30 s (120 s on battery). Passwords live only in the
-//! arguments of the one nmcli call that uses them.
-use super::{follow, run, split_terse, Hub};
+//! signal (which NetworkManager does not announce) is re-read every 30 s (120 s on battery). The link,
+//! the network list and joining one are os-hw's (shared with Settings and first-run setup): a password
+//! goes to nmcli in a private file, never on its command line.
+use super::{follow, run, Hub};
+pub use os_hw::wifi::{parse_devices, Ap, Link};
+use os_hw::wifi::{Rescan, Sec};
 use std::sync::mpsc;
 use std::time::Duration;
-
-#[derive(Clone, Debug, PartialEq, Default)]
-pub enum Link {
-    #[default]
-    None,
-    Wired(String),
-    Wifi { ssid: String, signal: u32 },
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Ap {
-    pub ssid: String,
-    pub signal: u32,
-    pub secure: bool,
-    pub saved: bool,
-    pub in_use: bool,
-}
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Net {
@@ -64,72 +50,8 @@ pub fn start(hub: Hub) {
     });
 }
 
-/// The link from `nmcli -t -f TYPE,STATE,CONNECTION device`: a connected Wi-Fi first, then a wired one.
-/// Also says whether there is a Wi-Fi device at all.
-pub fn parse_devices(text: &str) -> (Link, bool) {
-    let mut wired = None;
-    let mut wifi = None;
-    let mut has_wifi = false;
-    for f in text.lines().map(split_terse) {
-        if f.len() < 3 {
-            continue;
-        }
-        let up = f[1].starts_with("connected") && !f[2].is_empty();
-        match f[0].as_str() {
-            "wifi" => {
-                has_wifi = true;
-                if up && wifi.is_none() {
-                    wifi = Some(f[2].clone());
-                }
-            }
-            "ethernet" if up && wired.is_none() => wired = Some(f[2].clone()),
-            _ => {}
-        }
-    }
-    let link = match (wifi, wired) {
-        (Some(ssid), _) => Link::Wifi { ssid, signal: 0 },
-        (None, Some(name)) => Link::Wired(name),
-        _ => Link::None,
-    };
-    (link, has_wifi)
-}
-
-/// Networks from `nmcli -t -f IN-USE,SSID,SIGNAL,SECURITY device wifi list` and the saved profile
-/// names (`nmcli -t -f NAME,TYPE connection show`): one row per SSID (the one in use or the
-/// strongest), in use first, then saved, then by signal.
-pub fn parse_aps(list: &str, saved: &str) -> Vec<Ap> {
-    let saved: Vec<String> =
-        saved.lines().map(split_terse).filter(|f| f.len() >= 2 && (f[1] == "802-11-wireless" || f[1] == "wifi")).map(|f| f[0].clone()).collect();
-    let mut aps: Vec<Ap> = Vec::new();
-    for f in list.lines().map(split_terse) {
-        if f.len() < 4 || f[1].is_empty() {
-            continue;
-        }
-        let security = f[3].trim();
-        let ap = Ap {
-            in_use: f[0].trim() == "*",
-            ssid: f[1].clone(),
-            signal: f[2].parse().unwrap_or(0),
-            secure: !(security.is_empty() || security == "--"),
-            saved: saved.contains(&f[1]),
-        };
-        match aps.iter_mut().find(|x| x.ssid == ap.ssid) {
-            Some(x) => {
-                if ap.in_use || (!x.in_use && ap.signal > x.signal) {
-                    *x = ap;
-                }
-            }
-            None => aps.push(ap),
-        }
-    }
-    aps.sort_by(|a, b| b.in_use.cmp(&a.in_use).then(b.saved.cmp(&a.saved)).then(b.signal.cmp(&a.signal)));
-    aps
-}
-
 fn list(rescan: bool) -> Result<Vec<Ap>, String> {
-    let list = run("nmcli", &["-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "device", "wifi", "list", "--rescan", if rescan { "yes" } else { "no" }])?;
-    let saved = run("nmcli", &["-t", "-f", "NAME,TYPE", "connection", "show"]).unwrap_or_default();
-    Ok(parse_aps(&list, &saved))
+    os_hw::wifi::list(if rescan { Rescan::Yes } else { Rescan::No }).map_err(|e| e.to_string())
 }
 
 /// Re-reads the link and the radio (no scan).
@@ -197,6 +119,9 @@ pub fn scan(hub: &Hub) {
 
 /// Connects to a network: a saved one by its profile, a new one with `password` (empty for open networks).
 pub fn connect(hub: &Hub, ssid: String, saved: bool, password: String) {
+    // What the network asks for, from the last scan (a password for one not listed: WPA).
+    let listed = hub.read().net.as_ref().and_then(|n| n.aps.iter().find(|a| a.ssid == ssid).map(|a| a.sec));
+    let sec = listed.unwrap_or(if password.is_empty() { Sec::Open } else { Sec::Psk });
     hub.update(|s| {
         let Some(n) = s.net.as_mut() else { return false };
         n.connecting = Some(ssid.clone());
@@ -206,12 +131,11 @@ pub fn connect(hub: &Hub, ssid: String, saved: bool, password: String) {
     let hub = hub.clone();
     std::thread::spawn(move || {
         let result = if saved && password.is_empty() {
-            run("nmcli", &["connection", "up", "id", &ssid])
-        } else if password.is_empty() {
-            run("nmcli", &["device", "wifi", "connect", &ssid])
+            os_hw::wifi::connect_saved(&ssid)
         } else {
-            run("nmcli", &["device", "wifi", "connect", &ssid, "password", &password])
-        };
+            os_hw::wifi::connect(&ssid, sec, password, false)
+        }
+        .map_err(|e| e.to_string());
         let aps = list(false).ok();
         hub.update(|s| {
             let Some(n) = s.net.as_mut() else { return false };
@@ -250,27 +174,4 @@ pub fn set_radio(hub: &Hub, on: bool) {
             scan(&hub);
         }
     });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn devices() {
-        let t = "ethernet:connected:Wired connection 1:eth0\nloopback:connected (externally):lo\n";
-        assert_eq!(parse_devices(t), (Link::Wired("Wired connection 1".into()), false));
-        let t = "wifi:connected:Home\nethernet:unavailable:\n";
-        assert_eq!(parse_devices(t), (Link::Wifi { ssid: "Home".into(), signal: 0 }, true));
-        assert_eq!(parse_devices("wifi:disconnected:\n"), (Link::None, true));
-    }
-
-    #[test]
-    fn access_points() {
-        let saved = "Home:802-11-wireless\nWired connection 1:802-3-ethernet\n";
-        let aps = parse_aps(" :Cafe\\:5:40:WPA2\n*:Home:70:WPA2 WPA3\n :Home:90:WPA2\n :Open:95:\n :Free:20:--\n", saved);
-        assert_eq!(aps.iter().map(|a| a.ssid.as_str()).collect::<Vec<_>>(), vec!["Home", "Open", "Cafe:5", "Free"]);
-        assert!(aps[0].in_use && aps[0].saved && aps[0].signal == 70);
-        assert!(!aps[1].secure && !aps[3].secure && aps[2].secure);
-    }
 }

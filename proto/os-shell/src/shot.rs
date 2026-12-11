@@ -1,6 +1,6 @@
 //! Offscreen shots of the shell for review, no display needed (GPUI's headless app on wgpu). The shell
 //! is drawn as the single dev window (bar, desktop, dock and the panels above it) at 1920x1080 and
-//! 1366x768:
+//! 1366x768 (OS_SHELL_SHOT_DIMS=1024x768,1920x1080 picks others):
 //!   OS_SHELL_SHOT=/tmp/shots OS_THEME=paper cargo test shot -- --ignored
 //! Writes `<scene>-<w>.png` per scene. The shell runs on a made-up home under the output folder (its
 //! config, state and runtime dirs too), with no agent, no compositor and no status sources: each scene
@@ -158,7 +158,7 @@ fn base(s: &mut Shell, cx: &mut Context<Shell>) {
 }
 
 fn ap(ssid: &str, signal: u32, secure: bool, saved: bool, in_use: bool) -> bar::net::Ap {
-    bar::net::Ap { ssid: ssid.into(), signal, secure, saved, in_use }
+    bar::net::Ap { ssid: ssid.into(), signal, sec: if secure { os_hw::wifi::Sec::Psk } else { os_hw::wifi::Sec::Open }, saved, in_use }
 }
 
 const LONG: &str = "Here is what I found. The quarterly report lives in ~/Documents/reports/2026-q4-final-draft-with-comments.pdf and the spreadsheet next to it has the raw numbers. I moved the three screenshots from Downloads into Pictures/receipts, renamed them by date, and added a reminder for Friday at 10:00 to send the summary to the team. Nothing else needed your approval.";
@@ -414,6 +414,17 @@ fn scenes() -> Vec<(&'static str, u64, Setup)> {
         ("onboarding-password-typed", 1300, Box::new(|s, _, _| s.shot_password(false, "2468", "24", None))),
         ("onboarding-password-mismatch", 1300, Box::new(|s, _, _| s.shot_password(false, "2468", "", Some(("ob_pw_mismatch", true))))),
         ("onboarding-password-done", 1300, Box::new(|s, _, _| s.shot_password(true, "", "", Some(("ob_pw_done", false))))),
+        ("onboarding-display-vm", 1300, Box::new(|s, _, _| s.shot_display(VM_MONITOR, None))),
+        ("onboarding-display-hidpi", 1300, Box::new(|s, _, _| s.shot_display(HIDPI_MONITOR, None))),
+        ("onboarding-display-countdown", 1300, Box::new(|s, _, _| s.shot_display(VM_MONITOR, Some(0)))),
+        ("onboarding-wifi-list", 1300, Box::new(|s, _, _| s.shot_wifi(networks(), None, "", false, None))),
+        ("onboarding-wifi-password", 1300, Box::new(|s, _, _| s.shot_wifi(networks(), Some(1), "hunter22", false, None))),
+        (
+            "onboarding-wifi-connecting",
+            1300,
+            Box::new(|s, _, _| s.shot_wifi(networks(), Some(1), "", true, Some((i18n::tf("ob_wifi_connecting", "Cafe:5"), false)))),
+        ),
+        ("onboarding-wifi-error", 1300, Box::new(|s, _, _| s.shot_wifi(networks(), Some(1), "", false, Some((i18n::t("ob_wifi_wrong").into(), true))))),
         ("overview", 300, Box::new(|s, _, _| s.overview.request())),
         ("bar-calendar", 300, Box::new(|s, _, _| s.open_bar_module(Module::Calendar))),
         (
@@ -447,6 +458,42 @@ fn scenes() -> Vec<(&'static str, u64, Setup)> {
         // A workspace with no brief, apps or tiles, never opened: the one-line peek.
         ("bar-peek-bare", 0, Box::new(|s, _, _| s.open_bar_module(Module::Peek(3)))),
     ]
+}
+
+/// hyprctl's answer in a virtual machine: started at 1024x768, 1920x1080 on offer, no physical size.
+const VM_MONITOR: &str = r#"[{"name":"Virtual-1","description":"","width":1024,"height":768,"refreshRate":60.0,"scale":1.0,"physicalWidth":0,"physicalHeight":0,"focused":true,
+  "availableModes":["1024x768@60.00Hz","2560x1600@60.00Hz","1920x1200@60.00Hz","1920x1080@60.00Hz","1600x900@60.00Hz","1440x900@60.00Hz","1366x768@60.00Hz","1280x800@60.00Hz","800x600@60.00Hz"]}]"#;
+
+/// A 13" 2880x1800 laptop panel: a scale to choose.
+const HIDPI_MONITOR: &str = r#"[{"name":"eDP-1","description":"BOE 0x0A1B","width":2880,"height":1800,"refreshRate":120.0,"scale":1.0,"physicalWidth":286,"physicalHeight":179,"focused":true,
+  "availableModes":["2880x1800@120.00Hz","2880x1800@60.00Hz","1920x1200@60.00Hz","1440x900@60.00Hz"]}]"#;
+
+/// Networks for the Wi-Fi step: an SSID with a colon, a long one, an open one, WPA3.
+fn networks() -> Vec<os_hw::wifi::Ap> {
+    use os_hw::wifi::{Ap, Sec};
+    let ap = |ssid: &str, signal: u32, sec: Sec, saved: bool| Ap { ssid: ssid.into(), signal, sec, saved, in_use: false };
+    vec![
+        ap("Studio 5G", 82, Sec::Psk, true),
+        ap("Cafe:5", 71, Sec::Psk, false),
+        ap("Kadikoy Public Library Guest Network 2", 54, Sec::Open, false),
+        ap("FRITZ!Box 7590 XQ", 38, Sec::Sae, false),
+        ap("DIRECT-printer-7F2C", 18, Sec::Psk, false),
+        ap("Neighbours", 9, Sec::Psk, false),
+    ]
+}
+
+/// The window sizes shot: OS_SHELL_SHOT_DIMS ("1024x768,1920x1080"), else 1920x1080 and 1366x768.
+fn dims() -> Vec<(f32, f32)> {
+    let parsed: Vec<(f32, f32)> = std::env::var("OS_SHELL_SHOT_DIMS")
+        .unwrap_or_default()
+        .split(',')
+        .filter_map(|d| d.trim().split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))))
+        .collect();
+    if parsed.is_empty() {
+        vec![(1920.0, 1080.0), (1366.0, 768.0)]
+    } else {
+        parsed
+    }
 }
 
 /// Workspaces and a few files in the made-up home.
@@ -521,7 +568,7 @@ fn shot() {
         if !only.is_empty() && !only.iter().any(|o| name.starts_with(o.as_str())) {
             continue;
         }
-        for dims in [(1920.0, 1080.0), (1366.0, 768.0)] {
+        for dims in dims() {
             if let Err(e) = shoot(&mut cx, &out, name, dims, wait, &setup) {
                 eprintln!("{name}: {e}");
             }

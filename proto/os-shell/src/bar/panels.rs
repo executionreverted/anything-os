@@ -138,7 +138,7 @@ impl Bar {
                     t("connected")
                 } else if ap.saved {
                     t("saved")
-                } else if !ap.secure {
+                } else if !ap.secure() {
                     t("open_net")
                 } else {
                     ""
@@ -173,7 +173,7 @@ impl Bar {
         if ap.in_use || busy {
             return;
         }
-        if ap.saved || !ap.secure {
+        if ap.saved || !ap.secure() {
             self.password_for = None;
             net::connect(&self.hub, ap.ssid.clone(), ap.saved, String::new());
         } else {

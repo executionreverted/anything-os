@@ -57,14 +57,15 @@ impl Settings {
 
     pub(crate) fn connect_wifi(&mut self, cx: &mut Context<Self>) {
         let Some(ssid) = self.wifi_sel.clone() else { return };
-        let saved = self.net.ready().and_then(|n| n.wifi.iter().find(|w| w.ssid == ssid)).and_then(|w| w.saved.clone());
+        let seen = self.net.ready().and_then(|n| n.wifi.iter().find(|w| w.ssid == ssid));
+        let (saved, security) = (seen.and_then(|w| w.saved.clone()), seen.map(|w| w.security.clone()));
         // Take the password out of the view state right away; it only lives in the nmcli call.
         let pw = std::mem::take(&mut self.password);
         self.close_connect();
         let done = i18n::tf("connected_to", &ssid);
         match saved {
             Some(uuid) if pw.is_empty() => self.net_action(cx, "connecting", done, move || wifi::up(&uuid)),
-            _ => self.net_action(cx, "connecting", done, move || wifi::connect(&ssid, pw, false)),
+            _ => self.net_action(cx, "connecting", done, move || wifi::connect(&ssid, security.as_deref(), pw, false)),
         }
     }
 
@@ -77,7 +78,7 @@ impl Settings {
         let pw = std::mem::take(&mut self.password);
         self.close_connect();
         let done = i18n::tf("connected_to", &ssid);
-        self.net_action(cx, "connecting", done, move || wifi::connect(&ssid, pw, true));
+        self.net_action(cx, "connecting", done, move || wifi::connect(&ssid, None, pw, true));
     }
 
     pub(super) fn network(&mut self, b: &mut Body, cx: &mut Context<Self>) {

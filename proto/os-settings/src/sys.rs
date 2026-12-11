@@ -34,6 +34,15 @@ pub enum CmdErr {
     Failed(String),
 }
 
+impl From<os_hw::cmd::CmdErr> for CmdErr {
+    fn from(e: os_hw::cmd::CmdErr) -> Self {
+        match e {
+            os_hw::cmd::CmdErr::Missing(p) => CmdErr::Missing(p),
+            os_hw::cmd::CmdErr::Failed(s) => CmdErr::Failed(s),
+        }
+    }
+}
+
 impl CmdErr {
     pub fn text(&self) -> String {
         match self {
@@ -123,23 +132,7 @@ pub fn running(name: &str) -> bool {
     Command::new("pgrep").args(["-x", name]).stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
 }
 
-/// Splits one `nmcli -t` line: fields are ':'-separated, literal ':' and '\' are backslash-escaped.
-pub fn split_terse(line: &str) -> Vec<String> {
-    let mut out = vec![String::new()];
-    let mut chars = line.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' => {
-                if let Some(n) = chars.next() {
-                    out.last_mut().unwrap().push(n);
-                }
-            }
-            ':' => out.push(String::new()),
-            c => out.last_mut().unwrap().push(c),
-        }
-    }
-    out
-}
+pub use os_hw::wifi::split_terse;
 
 // ---------------------------------------------------------------------------------------------
 // JSON config files (merged, never clobbered)
@@ -235,81 +228,12 @@ pub fn restart_shell() -> Result<bool, String> {
 // ---------------------------------------------------------------------------------------------
 // Display
 
-#[derive(Clone, Debug)]
-pub struct Monitor {
-    pub name: String,
-    pub description: String,
-    pub width: u32,
-    pub height: u32,
-    pub refresh: f64,
-    pub scale: f64,
-    pub x: i64,
-    pub y: i64,
-    /// (width, height, refresh) from availableModes, deduplicated, largest first.
-    pub modes: Vec<(u32, u32, f64)>,
-}
-
-fn parse_mode(s: &str) -> Option<(u32, u32, f64)> {
-    let s = s.trim().trim_end_matches("Hz");
-    let (res, rate) = s.split_once('@').unwrap_or((s, "60"));
-    let (w, h) = res.split_once('x')?;
-    Some((w.parse().ok()?, h.parse().ok()?, rate.parse().ok()?))
-}
+// The monitors and their modes, the Lua that applies one and display.lua: os-hw (shared with the shell's
+// first-run setup and its 60 Hz on battery).
+pub use os_hw::display::{fmt_scale, hypr_eval, Monitor};
 
 pub fn monitors() -> Result<Vec<Monitor>, CmdErr> {
-    let out = run("hyprctl", &["monitors", "-j"])?;
-    let v: Value = serde_json::from_str(&out).map_err(|e| CmdErr::Failed(format!("hyprctl: {e}")))?;
-    let mut list = Vec::new();
-    for m in v.as_array().into_iter().flatten() {
-        let mut modes: Vec<(u32, u32, f64)> = m["availableModes"].as_array().into_iter().flatten().filter_map(|x| x.as_str().and_then(parse_mode)).collect();
-        modes.sort_by(|a, b| (b.0 * b.1).cmp(&(a.0 * a.1)).then(b.0.cmp(&a.0)).then(b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal)));
-        modes.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1 && (a.2 - b.2).abs() < 0.05);
-        list.push(Monitor {
-            name: m["name"].as_str().unwrap_or("").to_string(),
-            description: m["description"].as_str().unwrap_or("").to_string(),
-            width: m["width"].as_u64().unwrap_or(0) as u32,
-            height: m["height"].as_u64().unwrap_or(0) as u32,
-            refresh: m["refreshRate"].as_f64().unwrap_or(0.0),
-            scale: m["scale"].as_f64().unwrap_or(1.0),
-            x: m["x"].as_i64().unwrap_or(0),
-            y: m["y"].as_i64().unwrap_or(0),
-            modes,
-        });
-    }
-    Ok(list)
-}
-
-pub fn fmt_scale(s: f64) -> String {
-    let t = format!("{s:.2}");
-    t.trim_end_matches('0').trim_end_matches('.').to_string()
-}
-
-pub fn fmt_rate(r: f64) -> String {
-    format!("{r:.2}")
-}
-
-/// Applies a mode live (Lua `hl.monitor` via `hyprctl eval`) and saves it to display.lua, the file
-/// hyprland.lua loads at start.
-pub fn apply_monitor(name: &str, w: u32, h: u32, rate: f64, scale: f64) -> Result<(), String> {
-    let mode = format!("{w}x{h}@{}", fmt_rate(rate));
-    let lua = format!("hl.monitor({{ output = \"{name}\", mode = \"{mode}\", position = \"auto\", scale = {} }})", fmt_scale(scale));
-    hypr_eval(&lua)?;
-    // Replace only this output's hl.monitor line.
-    let lua_path = config_dir().join("display.lua");
-    let old = std::fs::read_to_string(&lua_path).unwrap_or_default();
-    let needle = format!("output = \"{name}\"");
-    let mut lines: Vec<String> = old.lines().filter(|l| !(l.contains("hl.monitor") && l.contains(&needle))).map(str::to_string).collect();
-    lines.push(lua);
-    write_atomic(&lua_path, &(lines.join("\n") + "\n"))
-}
-
-/// Runs Lua in the compositor (`hyprctl eval`); Hyprland answers "ok" or the error.
-pub fn hypr_eval(lua: &str) -> Result<(), String> {
-    match run("hyprctl", &["eval", lua]) {
-        Ok(out) if out.trim() == "ok" || out.trim().is_empty() => Ok(()),
-        Ok(out) => Err(out.trim().to_string()),
-        Err(e) => Err(e.text()),
-    }
+    os_hw::display::monitors().map_err(CmdErr::from)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -498,12 +422,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn terse_split() {
-        assert_eq!(split_terse(r"*:My\:Net:80:WPA2"), vec!["*", "My:Net", "80", "WPA2"]);
-        assert_eq!(split_terse(":a\\\\b::"), vec!["", "a\\b", "", ""]);
-    }
-
-    #[test]
     fn merge_keeps_other_keys() {
         let dir = std::env::temp_dir().join(format!("os-settings-test-{}", std::process::id()));
         let p = dir.join("agent.json");
@@ -552,13 +470,5 @@ mod tests {
         let open = &open[..open.find("end)").expect("the hook ends")];
         assert!(open.contains("pcall(os_over_panel, w)") && open.contains("pcall(os_fit_float, w)"));
         assert!(open.find("os_over_panel").unwrap() < open.find("os_fit_float").unwrap());
-    }
-
-    #[test]
-    fn modes() {
-        assert_eq!(parse_mode("1920x1080@60.00Hz"), Some((1920, 1080, 60.0)));
-        assert_eq!(fmt_scale(1.0), "1");
-        assert_eq!(fmt_scale(1.25), "1.25");
-        assert_eq!(fmt_scale(1.5), "1.5");
     }
 }

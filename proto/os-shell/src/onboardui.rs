@@ -17,6 +17,8 @@ use crate::{style, AgentState, PromptKind, Shell};
 use gpui::{div, prelude::*, px, AnyElement, Context, FontWeight, MouseButton, Rgba};
 use os_ui::icons::{icon, tip, Icon};
 use os_ui::look::Theme;
+use os_hw::display::{self as disp, Answer, Choice, Monitor, Outcome, Pick, Trial};
+use os_hw::wifi::{Ap, Fail, Rescan, Sec};
 use os_ui::perf::Performance;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
@@ -48,6 +50,10 @@ const LIST_ROW: f32 = 28.0;
 const LIST_GAP: f32 = 4.0;
 /// A search or test field of the region steps.
 const FIELD_H: f32 = 40.0;
+/// The display step's one-line note, and the countdown of a change on trial (its dot size, its row).
+const NOTE_H: f32 = 20.0;
+const COUNT_DOT: f32 = 6.0;
+const COUNT_H: f32 = 64.0;
 
 /// Providers a key can be pasted for: (OpenCode's provider id, its name).
 pub(crate) const PAID: [(&str, &str); 5] = [("anthropic", "Anthropic"), ("openai", "OpenAI"), ("openrouter", "OpenRouter"), ("google", "Gemini"), ("opencode-go", "OpenCode Go")];
@@ -73,6 +79,123 @@ enum Msg {
     Detected(Result<String, String>),
     /// The password helper is done.
     Password(crate::onboardpw::Outcome),
+    /// The compositor's monitors (the display step's probe).
+    Monitors(Result<Vec<Monitor>, String>),
+    /// A mode applied live: tried, or put back.
+    ModeSet(Result<(), String>),
+    /// Whether the Wi-Fi step has anything to do (a Wi-Fi device, not online yet).
+    WifiNeeded(bool),
+    /// The visible networks.
+    Networks(Result<Vec<Ap>, String>),
+    /// Joining the network named: done, or why not.
+    Joined(String, Result<(), Fail>),
+}
+
+/// The display step: the screen it asks about, the rows it offers, the scale picked, a change on trial.
+#[derive(Default)]
+struct DisplayStep {
+    /// The compositor answered (`mon` None: there is nothing to ask about).
+    loaded: bool,
+    mon: Option<Monitor>,
+    rows: Vec<Choice>,
+    /// The scale that goes with the highlighted row.
+    scale: f64,
+    /// A change on screen waiting for KEEP (15 s, then it goes back by itself).
+    trial: Option<Trial>,
+    /// A mode is being applied.
+    busy: bool,
+}
+
+impl DisplayStep {
+    fn set(&mut self, mon: Option<Monitor>) {
+        self.rows = mon.as_ref().map(|m| disp::choices(m, LIST_ROWS)).unwrap_or_default();
+        self.scale = mon.as_ref().map_or(1.0, |m| disp::recommend(m).scale);
+        self.mon = mon;
+        self.loaded = true;
+    }
+
+    /// The row setup starts on: the recommended one.
+    fn default_sel(&self) -> usize {
+        self.rows.iter().position(|c| c.recommended).unwrap_or(0)
+    }
+
+    /// The scale row shows (a HiDPI screen).
+    fn scaled(&self) -> bool {
+        self.mon.as_ref().is_some_and(disp::hidpi)
+    }
+
+    /// The scales row `sel` takes.
+    fn scales(&self, sel: usize) -> Vec<f64> {
+        self.rows.get(sel).map(|c| disp::scales_for(c.w, c.h)).unwrap_or_default()
+    }
+
+    /// The mode and scale of row `sel` (the scale only on a HiDPI screen; else the one in use).
+    fn pick(&self, sel: usize) -> Option<Pick> {
+        let (c, m) = (self.rows.get(sel)?, self.mon.as_ref()?);
+        let scale = if self.scaled() { disp::fit_scale(c.w, c.h, self.scale) } else { m.scale };
+        Some(Pick { w: c.w, h: c.h, rate: c.rate, scale })
+    }
+
+    /// Row `sel` is what the screen shows now.
+    fn unchanged(&self, sel: usize) -> bool {
+        match (self.pick(sel), self.mon.as_ref()) {
+            (Some(p), Some(m)) => same_mode(&p, &m.current()),
+            _ => true,
+        }
+    }
+
+    /// A kept change becomes the current mode (the rows keep their recommendation).
+    fn kept(&mut self, p: Pick) {
+        if let Some(m) = self.mon.as_mut() {
+            (m.width, m.height, m.refresh, m.scale) = (p.w, p.h, p.rate, p.scale);
+            self.rows = disp::choices(m, LIST_ROWS);
+        }
+    }
+}
+
+fn same_mode(a: &Pick, b: &Pick) -> bool {
+    (a.w, a.h) == (b.w, b.h) && (a.rate - b.rate).abs() < 0.05 && (a.scale - b.scale).abs() < 0.01
+}
+
+/// "1920 × 1080".
+fn mode_label(w: u32, h: u32) -> String {
+    format!("{w} × {h}")
+}
+
+/// The Wi-Fi step: whether it is needed, the networks, the one a password is typed for.
+struct WifiStep {
+    /// nmcli answered whether the step has anything to do.
+    probed: bool,
+    needed: bool,
+    /// The networks (None until the first list).
+    aps: Option<Vec<Ap>>,
+    scanning: bool,
+    /// The secured network a password is typed for.
+    target: Option<Ap>,
+    /// The password: never logged, cleared once handed to nmcli or when the step is left.
+    pw: os_ui::keyfield::KeyField,
+    /// The password is drawn as typed.
+    show: bool,
+    /// Joining is under way.
+    busy: bool,
+}
+
+impl Default for WifiStep {
+    fn default() -> Self {
+        Self { probed: false, needed: false, aps: None, scanning: false, target: None, pw: os_ui::keyfield::KeyField::masked(), show: false, busy: false }
+    }
+}
+
+/// The words for why joining failed.
+fn wifi_words(f: &Fail) -> String {
+    match f {
+        Fail::BadPassword => i18n::t("ob_wifi_short").to_string(),
+        Fail::WrongPassword => i18n::t("ob_wifi_wrong").to_string(),
+        Fail::Timeout => i18n::t("ob_wifi_timeout").to_string(),
+        Fail::Enterprise => i18n::t("ob_wifi_enterprise").to_string(),
+        Fail::Missing => i18n::tf("ob_wifi_failed", "nmcli"),
+        Fail::Other(e) => i18n::tf("ob_wifi_failed", e),
+    }
 }
 
 /// The password step: whether the account has one, and the two masked fields that set the first one
@@ -140,6 +263,13 @@ pub(crate) struct Onboard {
     hit: Option<Instant>,
     /// The password step.
     pw: PwStep,
+    /// The display and Wi-Fi steps.
+    display: DisplayStep,
+    wifi: WifiStep,
+    /// The next step is reached going back (Alt+Left), and the current one was: a step with nothing to
+    /// ask passes on the same way.
+    going_back: bool,
+    came_back: bool,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
     /// The region steps: xkb layouts (code, name) and tz zones, loaded when their step opens.
@@ -199,6 +329,10 @@ impl Onboard {
             note: None,
             hit: None,
             pw: PwStep::default(),
+            display: DisplayStep::default(),
+            wifi: WifiStep::default(),
+            going_back: false,
+            came_back: false,
             layouts: Vec::new(),
             zones: Vec::new(),
             query: os_ui::keyfield::KeyField::new(),
@@ -228,6 +362,9 @@ impl Onboard {
                 usize::from(p == Performance::Turbo)
             }
             Step::Agent => usize::from(self.paid),
+            Step::Display => self.display.default_sel(),
+            // The network in use, else the strongest: the list's first row.
+            Step::Wifi => 0,
             Step::Keyboard => {
                 let cur = onboard::current_layout();
                 self.layouts.iter().position(|(c, _)| *c == cur).unwrap_or(0)
@@ -270,6 +407,39 @@ impl Onboard {
     /// The highlighted entry's index into the layouts or zones.
     fn region_pick(&self) -> Option<usize> {
         self.region_hits().get(self.sel).copied()
+    }
+
+    /// Asks the compositor for the monitors (setup opens with it, so the step knows at once).
+    fn probe_display(&self) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(Msg::Monitors(disp::monitors().map_err(|e| e.to_string())));
+        });
+    }
+
+    /// Asks NetworkManager whether the Wi-Fi step is needed, and if so for the networks.
+    fn probe_wifi(&mut self) {
+        self.wifi.scanning = true;
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let needed = onboard::wifi_needed(os_hw::wifi::devices().ok().as_deref(), onboard::online());
+            let _ = tx.send(Msg::WifiNeeded(needed));
+            if needed {
+                let _ = tx.send(Msg::Networks(os_hw::wifi::list(Rescan::Auto).map_err(|e| e.to_string())));
+            }
+        });
+    }
+
+    /// A fresh scan (Tab or RESCAN).
+    fn rescan_wifi(&mut self) {
+        if self.wifi.scanning || self.wifi.busy {
+            return;
+        }
+        self.wifi.scanning = true;
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(Msg::Networks(os_hw::wifi::list(Rescan::Yes).map_err(|e| e.to_string())));
+        });
     }
 }
 
@@ -393,6 +563,48 @@ impl Shell {
         o.note = note.map(|(k, bad)| (i18n::t(k).to_string(), if bad { Tone::Bad } else { Tone::Ok }));
     }
 
+    /// Shots: setup on `step` with its probes cut off (their answers go nowhere), so a fixture stands.
+    #[cfg(test)]
+    fn shot_step(&mut self, step: Step) -> &mut Onboard {
+        self.restart_onboarding();
+        self.onboard_go(Some(step));
+        let o = &mut self.onboard;
+        (o.tx, o.rx) = channel();
+        o
+    }
+
+    /// Shots: the display step for hyprctl's answer `json`; `trial`: row `trial` on screen, 11 s left.
+    #[cfg(test)]
+    pub(crate) fn shot_display(&mut self, json: &str, trial: Option<usize>) {
+        let o = self.shot_step(Step::Display);
+        let list = disp::parse_monitors(json).unwrap_or_default();
+        o.display.set(disp::main_monitor(&list).cloned());
+        o.sel = o.display.default_sel();
+        if let (Some(row), Some(m)) = (trial, o.display.mon.clone()) {
+            o.sel = row;
+            if let Some(p) = o.display.pick(row) {
+                let t0 = Instant::now() - (disp::TRIAL - Duration::from_millis(10_500));
+                o.display.trial = Some(Trial::start(&m.name, m.current(), p, t0));
+            }
+        }
+    }
+
+    /// Shots: the Wi-Fi step listing `aps`; `target`: the password field for that row with `typed`
+    /// in it; `busy`: joining; `note`: a note (an i18n key or text, bad when `bad`).
+    #[cfg(test)]
+    pub(crate) fn shot_wifi(&mut self, aps: Vec<Ap>, target: Option<usize>, typed: &str, busy: bool, note: Option<(String, bool)>) {
+        let o = self.shot_step(Step::Wifi);
+        o.wifi.probed = true;
+        o.wifi.needed = true;
+        o.wifi.scanning = false;
+        o.wifi.target = target.and_then(|i| aps.get(i).cloned());
+        o.sel = target.unwrap_or(0);
+        o.wifi.aps = Some(aps);
+        o.wifi.pw.set_text(typed);
+        o.wifi.busy = busy;
+        o.note = note.map(|(t, bad)| (t, if bad { Tone::Bad } else { Tone::Muted }));
+    }
+
     fn open_onboarding(&mut self, p: Progress) {
         let o = &mut self.onboard;
         o.open = true;
@@ -407,6 +619,13 @@ impl Shell {
         o.ws_applied = false;
         o.note = None;
         o.hit = None;
+        o.going_back = false;
+        o.came_back = false;
+        // The display and Wi-Fi steps learn now whether they have anything to ask, so they pass at once.
+        o.display = DisplayStep::default();
+        o.wifi = WifiStep::default();
+        o.probe_display();
+        o.probe_wifi();
         o.prepare(o.step);
         o.sel = o.default_sel(o.step);
         onboard::save(&onboard::state_dir(), &o.progress());
@@ -480,6 +699,9 @@ impl Shell {
         if let Some(before) = self.onboard.kb_before.take() {
             preview_layout(&before);
         }
+        // A resolution still on trial goes back; a password typed for a network is dropped.
+        self.display_answer(Answer::Revert);
+        self.onboard.wifi.pw.clear();
         self.apply_theme_palette();
         onboard::mark_done(&onboard::state_dir());
         // Home's starter, now that the language is chosen (a desktop in use before gets nothing).
@@ -504,28 +726,222 @@ impl Shell {
     }
 
     fn onboard_go(&mut self, to: Option<Step>) {
+        let back = std::mem::take(&mut self.onboard.going_back);
         // Leaving the keyboard step without choosing: the layout it previewed goes back.
         if let Some(before) = self.onboard.kb_before.take() {
             preview_layout(&before);
         }
+        // Leaving the display step with a change on trial: the old mode comes back.
+        self.display_answer(Answer::Revert);
         self.apply_theme_palette();
         let Some(step) = to else { return self.finish_onboarding(false) };
         let o = &mut self.onboard;
         o.step = step;
+        o.came_back = back;
         o.prepare(step);
         o.sel = o.default_sel(step);
         o.note = None;
         o.hit = None;
         // The password fields never outlive their step.
         o.pw.clear();
+        o.wifi.pw.clear();
+        o.wifi.target = None;
+        o.wifi.show = false;
         if step == Step::Password && !o.pw.busy {
             o.pw = PwStep { has: crate::onboardpw::has_password(), ..PwStep::default() };
+        }
+        match step {
+            Step::Display if !o.display.loaded => o.probe_display(),
+            // The network may have come up since setup opened (a cable plugged in): ask again.
+            Step::Wifi if !o.wifi.busy => o.probe_wifi(),
+            _ => {}
         }
         onboard::save(&onboard::state_dir(), &o.progress());
         if step == Step::Workspaces {
             self.sync_ws_drafts();
         }
         self.fx(Fx::MenuSelect, None);
+        self.pass_if_idle();
+    }
+
+    /// A step with nothing to ask (one screen mode, no Wi-Fi to join) passes on, the way the user was
+    /// going, once its probe answered.
+    fn pass_if_idle(&mut self) {
+        let o = &self.onboard;
+        let idle = match o.step {
+            Step::Display => o.display.loaded && !onboard::display_needed(Some(o.display.mon.as_slice())),
+            Step::Wifi => o.wifi.probed && !o.wifi.needed && !o.wifi.busy && o.hit.is_none(),
+            _ => false,
+        };
+        if !(o.open && idle) {
+            return;
+        }
+        let (step, back, paid) = (o.step, o.came_back, o.paid);
+        log::info!("[onboard] {}: nothing to ask", step.id());
+        self.onboard.going_back = back;
+        self.onboard_go(onboard::pass(step, back, paid));
+    }
+
+    /// Ends a change on trial: Keep saves it to display.lua; Revert (or the clock running out) applies
+    /// the old mode again. Nothing on trial: nothing happens.
+    fn display_answer(&mut self, a: Answer) {
+        let o = &mut self.onboard;
+        let Some(name) = o.display.trial.as_ref().map(|t| t.name.clone()) else { return };
+        match disp::answer(&mut o.display.trial, a, Instant::now()) {
+            Outcome::Wait => {}
+            Outcome::Keep(p) => {
+                log::info!("[onboard] display {name}: kept {}x{}@{:.2} scale {}", p.w, p.h, p.rate, p.scale);
+                o.display.kept(p);
+                o.sel = o.display.rows.iter().position(|c| c.current).unwrap_or(0);
+                o.note = Some((i18n::t("ob_display_kept").to_string(), Tone::Ok));
+                let tx = o.tx.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(Msg::Region("display", disp::save(&name, &p).map(|_| format!("{}x{}", p.w, p.h))));
+                });
+            }
+            Outcome::Restore(old) => {
+                log::info!("[onboard] display {name}: back to {}x{}", old.w, old.h);
+                o.display.busy = true;
+                o.note = Some((i18n::tf("ob_display_reverted", mode_label(old.w, old.h)), Tone::Muted));
+                let tx = o.tx.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(Msg::ModeSet(disp::apply_live(&name, &old)));
+                });
+            }
+        }
+    }
+
+    /// Enter on the display step: KEEP a change on trial; else try the highlighted row (live, for 15
+    /// seconds), or go on when it is what the screen shows.
+    fn display_enter(&mut self) {
+        let o = &mut self.onboard;
+        if o.display.busy {
+            return;
+        }
+        if o.display.trial.is_some() {
+            return self.display_answer(Answer::Keep);
+        }
+        let (Some(m), Some(p)) = (o.display.mon.clone(), o.display.pick(o.sel)) else {
+            let paid = o.paid;
+            return self.onboard_go(onboard::after(Step::Display, paid));
+        };
+        if o.display.unchanged(o.sel) {
+            let paid = o.paid;
+            return self.onboard_go(onboard::after(Step::Display, paid));
+        }
+        log::info!("[onboard] display {}: trying {}x{}@{:.2} scale {}", m.name, p.w, p.h, p.rate, p.scale);
+        o.display.trial = Some(Trial::start(&m.name, m.current(), p, Instant::now()));
+        o.display.busy = true;
+        o.note = None;
+        let tx = o.tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(Msg::ModeSet(disp::apply_live(&m.name, &p)));
+        });
+    }
+
+    /// Keys of the display step: ↑↓ a row, ←→ the scale (a HiDPI screen). Nothing moves while a change
+    /// is on trial (Enter keeps it, Esc reverts it).
+    fn display_key(&mut self, key: &str) {
+        let o = &mut self.onboard;
+        if o.display.trial.is_some() || o.display.busy {
+            return;
+        }
+        let n = o.display.rows.len();
+        match key {
+            "up" => o.sel = o.sel.saturating_sub(1),
+            "down" => o.sel = (o.sel + 1).min(n.saturating_sub(1)),
+            "left" | "right" if o.display.scaled() => {
+                let scales = o.display.scales(o.sel);
+                let at = scales.iter().position(|s| (*s - o.display.pick(o.sel).map_or(1.0, |p| p.scale)).abs() < 0.01).unwrap_or(0);
+                let to = if key == "left" { at.saturating_sub(1) } else { (at + 1).min(scales.len().saturating_sub(1)) };
+                if let Some(s) = scales.get(to) {
+                    o.display.scale = *s;
+                }
+            }
+            _ => return,
+        }
+        o.note = None;
+    }
+
+    /// Enter on the Wi-Fi step: join the highlighted network (a secured one asks for its password
+    /// first), or, in the password field, join with it.
+    fn wifi_enter(&mut self) {
+        let o = &mut self.onboard;
+        if o.wifi.busy || o.hit.is_some() {
+            return;
+        }
+        if let Some(ap) = o.wifi.target.clone() {
+            if o.wifi.pw.is_empty() {
+                return;
+            }
+            if let Err(f) = os_hw::wifi::check_password(ap.sec, o.wifi.pw.text()) {
+                o.note = Some((wifi_words(&f), Tone::Bad));
+                return;
+            }
+            let pw = o.wifi.pw.text().to_string();
+            o.wifi.pw.clear();
+            return self.wifi_join(ap, pw);
+        }
+        let Some(ap) = o.wifi.aps.as_ref().and_then(|a| a.get(o.sel)).cloned() else { return };
+        if ap.in_use {
+            let paid = o.paid;
+            return self.onboard_go(onboard::after(Step::Wifi, paid));
+        }
+        if ap.sec == Sec::Enterprise {
+            o.note = Some((wifi_words(&Fail::Enterprise), Tone::Bad));
+        } else if ap.saved || !ap.secure() {
+            self.wifi_join(ap, String::new());
+        } else {
+            o.wifi.target = Some(ap);
+            o.wifi.pw.clear();
+            o.wifi.show = false;
+            o.note = None;
+        }
+    }
+
+    /// Joins `ap` on a thread (os-hw: the password goes to nmcli in a private file, never in argv).
+    fn wifi_join(&mut self, ap: Ap, pw: String) {
+        let o = &mut self.onboard;
+        o.wifi.busy = true;
+        o.note = Some((i18n::tf("ob_wifi_connecting", &ap.ssid), Tone::Muted));
+        log::info!("[onboard] wifi: joining a network");
+        let tx = o.tx.clone();
+        std::thread::spawn(move || {
+            let r = if ap.saved && pw.is_empty() { os_hw::wifi::connect_saved(&ap.ssid) } else { os_hw::wifi::connect(&ap.ssid, ap.sec, pw, false) };
+            let _ = tx.send(Msg::Joined(ap.ssid, r));
+        });
+    }
+
+    /// Keys of the Wi-Fi step: ↑↓ a network, Tab a fresh scan; in the password field typing, Tab shows
+    /// or hides what was typed.
+    fn wifi_key(&mut self, key: &str, typed: Option<&str>, m: &gpui::Modifiers, cx: &mut gpui::App) {
+        let o = &mut self.onboard;
+        if o.wifi.busy || o.hit.is_some() {
+            return;
+        }
+        if o.wifi.target.is_some() {
+            if key == "tab" {
+                o.wifi.show = !o.wifi.show;
+                return;
+            }
+            // A password is never copied or cut out of its field.
+            if (m.control || m.platform) && matches!(key, "c" | "x") {
+                return;
+            }
+            o.wifi.pw.set_max_chars(Some(64));
+            crate::field::key(&mut o.wifi.pw, key, typed, m, cx);
+            if matches!(o.note, Some((_, Tone::Bad))) {
+                o.note = None;
+            }
+            return;
+        }
+        let n = o.wifi.aps.as_ref().map_or(0, Vec::len);
+        match key {
+            "up" => o.sel = o.sel.saturating_sub(1),
+            "down" => o.sel = (o.sel + 1).min(n.saturating_sub(1)),
+            "tab" => o.rescan_wifi(),
+            _ => {}
+        }
     }
 
     /// Home as defs.json has it now (None: os-ws has not listed it).
@@ -658,6 +1074,8 @@ impl Shell {
         let step = self.onboard.step;
         match step {
             Step::Lang => self.apply_region("locale", if self.onboard.sel == 1 { "tr" } else { "en" }.to_string()),
+            Step::Display => return self.display_enter(),
+            Step::Wifi => return self.wifi_enter(),
             Step::Keyboard => match self.onboard.region_pick().and_then(|i| self.onboard.layouts.get(i)).map(|(c, _)| c.clone()) {
                 Some(code) => {
                     // Chosen: the preview stays (os-settings saves and applies the same layout).
@@ -724,7 +1142,17 @@ impl Shell {
 
     fn onboard_skip(&mut self) {
         let o = &mut self.onboard;
-        if o.key_busy || o.applying {
+        if o.key_busy || o.applying || o.display.busy || o.wifi.busy {
+            return;
+        }
+        // Esc on a change on trial reverts it; in a network's password field it goes back to the list.
+        if o.step == Step::Display && o.display.trial.is_some() {
+            return self.display_answer(Answer::Revert);
+        }
+        if o.step == Step::Wifi && o.wifi.target.is_some() {
+            o.wifi.target = None;
+            o.wifi.pw.clear();
+            o.note = None;
             return;
         }
         o.key.clear();
@@ -734,8 +1162,13 @@ impl Shell {
     }
 
     fn onboard_back(&mut self) {
-        let (step, paid) = (self.onboard.step, self.onboard.paid);
+        let o = &self.onboard;
+        if o.display.trial.is_some() || o.display.busy || o.wifi.busy {
+            return;
+        }
+        let (step, paid) = (o.step, o.paid);
         if let Some(prev) = onboard::before(step, paid) {
+            self.onboard.going_back = true;
             self.onboard_go(Some(prev));
         }
     }
@@ -1008,6 +1441,7 @@ impl Shell {
     /// when something visible changed.
     pub(crate) fn tick_onboard(&mut self) -> bool {
         let mut changed = false;
+        let mut probed = false;
         while let Ok(msg) = self.onboard.rx.try_recv() {
             changed = true;
             let o = &mut self.onboard;
@@ -1066,6 +1500,64 @@ impl Shell {
                         o.note = Some((i18n::t(password_words(r)).to_string(), tone));
                     }
                 }
+                // The first answer stands (setup keeps it current itself after a kept change).
+                Msg::Monitors(_) if o.display.loaded => {}
+                Msg::Monitors(r) => {
+                    let list = r.map_err(|e| log::info!("[onboard] monitors: {e}")).unwrap_or_default();
+                    o.display.set(disp::main_monitor(&list).cloned());
+                    if o.step == Step::Display {
+                        o.sel = o.display.default_sel();
+                    }
+                    probed = true;
+                }
+                Msg::ModeSet(r) => {
+                    o.display.busy = false;
+                    if let Err(e) = r {
+                        log::warn!("[onboard] display: {e}");
+                        o.display.trial = None;
+                        if o.step == Step::Display {
+                            o.note = Some((i18n::tf("ob_display_failed", e), Tone::Bad));
+                        }
+                    }
+                }
+                Msg::WifiNeeded(needed) => {
+                    o.wifi.probed = true;
+                    o.wifi.needed = needed;
+                    if !needed {
+                        o.wifi.scanning = false;
+                    }
+                    probed = true;
+                }
+                Msg::Networks(r) => {
+                    o.wifi.scanning = false;
+                    let aps = r.map_err(|e| log::info!("[onboard] wifi list: {e}")).unwrap_or_default();
+                    if o.step == Step::Wifi && o.wifi.target.is_none() {
+                        o.sel = o.sel.min(aps.len().saturating_sub(1));
+                    }
+                    o.wifi.aps = Some(aps);
+                }
+                Msg::Joined(ssid, r) => {
+                    o.wifi.busy = false;
+                    o.wifi.pw.clear();
+                    match r {
+                        Ok(()) => {
+                            log::info!("[onboard] wifi: joined");
+                            o.wifi.needed = false;
+                            o.wifi.target = None;
+                            if o.step == Step::Wifi {
+                                o.note = Some((i18n::tf("ob_wifi_connected", &ssid), Tone::Ok));
+                                // On to the agent after a moment (the tour's pause after a hit).
+                                o.hit = Some(Instant::now());
+                            }
+                        }
+                        Err(f) => {
+                            log::info!("[onboard] wifi: {f:?}");
+                            if o.step == Step::Wifi {
+                                o.note = Some((wifi_words(&f), Tone::Bad));
+                            }
+                        }
+                    }
+                }
                 Msg::Region(what, Ok(v)) => log::info!("[onboard] {what} applied: {v}"),
                 Msg::Region(what, Err(e)) => log::warn!("[onboard] {what}: {e}"),
                 Msg::Detected(r) => {
@@ -1087,6 +1579,14 @@ impl Shell {
                 }
             }
         }
+        if probed {
+            self.pass_if_idle();
+        }
+        // A change on trial: the countdown redraws each second; at 0 the old mode comes back.
+        if self.onboard.display.trial.is_some() {
+            changed = true;
+            self.display_answer(Answer::Tick);
+        }
         let o = &mut self.onboard;
         if o.open && !o.shown && o.opened_at.elapsed() >= DELAY {
             o.shown = true;
@@ -1105,7 +1605,8 @@ impl Shell {
         let o = &self.onboard;
         let shown = (o.open && !o.shown).then(|| o.opened_at + DELAY);
         let hit = o.hit.filter(|_| o.open).map(|h| h + HIT_HOLD);
-        shown.into_iter().chain(hit).min()
+        let trial = o.display.trial.as_ref().map(|t| t.next_tick(Instant::now()));
+        shown.into_iter().chain(hit).chain(trial).min()
     }
 
     /// Setup has the keyboard: it is the top segment (no other panel is open) and the input is closed.
@@ -1126,6 +1627,12 @@ impl Shell {
         }
         if step == Step::Workspaces {
             return self.onboard_ws_key(key, typed, ctrl);
+        }
+        if step == Step::Display {
+            return self.display_key(key);
+        }
+        if step == Step::Wifi {
+            return self.wifi_key(key, typed, m, cx);
         }
         if matches!(step, Step::Keyboard | Step::Zone) {
             return match key {
@@ -1197,6 +1704,8 @@ impl Shell {
     fn body_h(&self) -> f32 {
         match self.onboard.step {
             Step::Lang => 52.0,
+            Step::Display => self.display_h(),
+            Step::Wifi => list_h() + 8.0 + 36.0,
             Step::Keyboard => FIELD_H + 8.0 + list_h() + 8.0 + FIELD_H,
             Step::Zone => FIELD_H + 8.0 + list_h() + 8.0 + 36.0,
             Step::Theme => 100.0,
@@ -1275,6 +1784,284 @@ impl Shell {
                     }),
                 )
         }))
+    }
+
+    /// The display step's height: its rows, the scale row on a HiDPI screen, a line for the note. The
+    /// countdown of a change on trial fits in the same height, so the panel does not jump.
+    fn display_h(&self) -> f32 {
+        let d = &self.onboard.display;
+        if !d.loaded {
+            return NOTE_H;
+        }
+        let n = d.rows.len().max(1) as f32;
+        let rows = n * LIST_ROW + (n - 1.0) * LIST_GAP;
+        let scale = if d.scaled() { 8.0 + LIST_ROW } else { 0.0 };
+        (rows + scale + 8.0 + NOTE_H).max(COUNT_H + 8.0 + NOTE_H)
+    }
+
+    /// One line under a step's controls (the display step's note), never wrapping into the footer.
+    fn short_note(&self) -> gpui::Div {
+        let (text, color) = match &self.onboard.note {
+            Some((n, Tone::Ok)) => (n.clone(), style::ok()),
+            Some((n, Tone::Bad)) => (n.clone(), style::red()),
+            Some((n, Tone::Muted)) => (n.clone(), style::muted()),
+            None => (String::new(), style::muted()),
+        };
+        div().h(px(NOTE_H)).flex().items_center().overflow_hidden().child(sans(12.0, color, text).whitespace_nowrap())
+    }
+
+    /// The display step: the modes worth offering (recommended and current tagged), the scale on a
+    /// HiDPI screen; a change on trial shows its countdown instead.
+    fn display_body(&self, cx: &mut Context<Self>) -> AnyElement {
+        let o = &self.onboard;
+        let d = &o.display;
+        if !d.loaded {
+            return div().h(px(NOTE_H)).flex().items_center().child(sans(12.0, style::muted(), i18n::t("ob_display_looking"))).into_any_element();
+        }
+        if let Some(t) = &d.trial {
+            let left = t.left(Instant::now());
+            // The scale only where it is a choice.
+            let scale = |s: f64| if d.scaled() { format!(" · {}", i18n::tf("ob_scale_pct", (s * 100.0).round() as u32)) } else { String::new() };
+            let now = format!("{} · {} Hz{}", mode_label(t.new.w, t.new.h), t.new.rate.round() as u32, scale(t.new.scale));
+            let was = format!("{}{}", mode_label(t.old.w, t.old.h), scale(t.old.scale));
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .justify_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .h(px(COUNT_H))
+                        .flex()
+                        .items_center()
+                        .gap(px(18.0))
+                        .child(os_ui::dotmatrix::dot_text(&format!("{left:02}"), COUNT_DOT, style::text(), style::dot_off_glass()))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(sans(15.0, style::text(), now).font_weight(FontWeight::MEDIUM))
+                                .child(sans(12.0, style::muted(), i18n::tf("ob_display_was", was))),
+                        ),
+                )
+                .child(self.short_note())
+                .into_any_element();
+        }
+        let rows = d.rows.iter().enumerate().map(|(i, c)| {
+            option(i == o.sel)
+                .id(("ob-mode", i))
+                .h(px(LIST_ROW))
+                .px(px(12.0))
+                .items_center()
+                .gap(px(12.0))
+                .child(div().w(px(118.0)).flex_none().child(mono(12.0, style::text(), mode_label(c.w, c.h))))
+                .child(mono(10.0, style::muted(), format!("{} Hz", c.rate.round() as u32)))
+                .child(div().flex_1())
+                .children(c.current.then(|| mono(10.0, style::faint(), i18n::t("ob_display_current").sentence())))
+                .children(c.recommended.then(|| mono(10.0, style::agent_text(), i18n::t("ob_display_rec").sentence())))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _e, _w, cx| {
+                        let o = &mut this.onboard;
+                        if o.display.trial.is_none() && !o.display.busy {
+                            o.sel = i;
+                            o.note = None;
+                        }
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+        });
+        let picked = d.pick(o.sel).map_or(1.0, |p| p.scale);
+        let scales = d.scaled().then(|| {
+            div()
+                .h(px(LIST_ROW))
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(div().w(px(118.0)).flex_none().pl(px(12.0)).child(mono(10.0, style::muted(), i18n::t("ob_display_scale").sentence())))
+                .children(d.scales(o.sel).into_iter().enumerate().map(|(k, s)| {
+                    option((s - picked).abs() < 0.01)
+                        .id(("ob-scale", k))
+                        .h(px(LIST_ROW))
+                        .px(px(12.0))
+                        .items_center()
+                        .child(mono(10.0, style::text(), i18n::tf("ob_scale_pct", (s * 100.0).round() as u32)))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _e, _w, cx| {
+                                let o = &mut this.onboard;
+                                if o.display.trial.is_none() && !o.display.busy {
+                                    o.display.scale = s;
+                                }
+                                cx.stop_propagation();
+                                cx.notify();
+                            }),
+                        )
+                }))
+                .child(div().flex_1())
+                .child(mono(10.0, style::faint(), "← →"))
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(div().flex().flex_col().gap(px(LIST_GAP)).children(rows))
+            .children(scales)
+            .child(self.short_note())
+            .into_any_element()
+    }
+
+    /// The Wi-Fi step: the networks (signal as dot bars), RESCAN; a secured one's password field.
+    fn wifi_body(&self, cx: &mut Context<Self>) -> AnyElement {
+        let o = &self.onboard;
+        let w = &o.wifi;
+        let bars = |signal: u32| {
+            let (lit, shape) = crate::bar::ui::bars(crate::topbar::signal_level(signal));
+            crate::bar::ui::glyph(lit, shape, style::text(), crate::bar::ui::dim())
+        };
+        let lock = |ap: &Ap| icon(if ap.secure() { Icon::Lock } else { Icon::Wifi }, 12.0, style::muted());
+        if let Some(ap) = &w.target {
+            let head = div()
+                .h(px(LIST_ROW))
+                .px(px(12.0))
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(lock(ap))
+                .child(sans(13.0, style::text(), ap.ssid.clone()).flex_1().min_w(px(0.0)).overflow_hidden().whitespace_nowrap())
+                .child(bars(ap.signal));
+            let on = !w.busy;
+            let inner = div().flex().items_center().gap(px(6.0)).flex_1().min_w(px(0.0)).overflow_hidden();
+            let inner = if w.pw.is_empty() {
+                inner.when(on, |d| d.child(caret())).child(sans(14.0, style::faint(), i18n::t("ob_wifi_pw_hint")))
+            } else if w.show {
+                // As typed: the text split at the caret.
+                let text = w.pw.text();
+                let at = w.pw.caret().min(text.len());
+                inner.gap(px(0.0)).child(mono(14.0, style::text(), text[..at].to_string())).when(on, |d| d.child(caret())).child(mono(14.0, style::text(), text[at..].to_string()))
+            } else {
+                inner.child(crate::field::view(&w.pw, style::mono(), 14.0, style::text(), on.then(|| caret().into_any_element())))
+            };
+            let show = div()
+                .id("ob-wifi-show")
+                .flex_none()
+                .h(px(28.0))
+                .px(px(10.0))
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .rounded(px(style::RADIUS))
+                .bg(style::key())
+                .border_1()
+                .border_color(style::edge())
+                .cursor_pointer()
+                .child(icon(if w.show { Icon::EyeOff } else { Icon::Eye }, 12.0, style::text()))
+                .child(mono(10.0, style::text(), i18n::t(if w.show { "ob_wifi_hide" } else { "ob_wifi_show" }).sentence()))
+                .child(mono(10.0, style::faint(), "TAB"))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _e, _w, cx| {
+                        this.onboard.wifi.show = !this.onboard.wifi.show;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                );
+            let field = div()
+                .h(px(46.0))
+                .px(px(14.0))
+                .flex()
+                .items_center()
+                .rounded(px(style::RADIUS))
+                .bg(style::key())
+                .border_1()
+                .border_color(if on { style::edge_lit() } else { style::edge() })
+                .child(inner);
+            return div()
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(head)
+                .child(field)
+                .child(div().h(px(36.0)).flex().items_start().gap(px(12.0)).child(show).child(self.note_line("").flex_1().min_w(px(0.0))))
+                .into_any_element();
+        }
+        let list = div().h(px(list_h())).flex().flex_col().gap(px(LIST_GAP));
+        let list = match w.aps.as_deref() {
+            None => list.child(div().h(px(LIST_ROW)).px(px(12.0)).flex().items_center().child(sans(13.0, style::faint(), i18n::t("ob_wifi_looking")))),
+            Some([]) => list.child(div().h(px(LIST_ROW)).px(px(12.0)).flex().items_center().child(sans(13.0, style::faint(), i18n::t("ob_wifi_none")))),
+            Some(aps) => {
+                let start = o.sel.saturating_sub(LIST_ROWS / 2).min(aps.len().saturating_sub(LIST_ROWS));
+                list.children(aps.iter().enumerate().skip(start).take(LIST_ROWS).map(|(i, ap)| {
+                    let tag = if ap.in_use {
+                        Some("ob_wifi_in_use")
+                    } else if ap.saved {
+                        Some("ob_wifi_saved")
+                    } else {
+                        None
+                    };
+                    option(i == o.sel)
+                        .id(("ob-ap", i))
+                        .h(px(LIST_ROW))
+                        .px(px(12.0))
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(lock(ap))
+                        .child(sans(13.0, style::text(), ap.ssid.clone()).flex_1().min_w(px(0.0)).overflow_hidden().whitespace_nowrap())
+                        .children(tag.map(|k| mono(10.0, style::faint(), i18n::t(k).sentence())))
+                        .child(bars(ap.signal))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _e, _w, cx| {
+                                let o = &this.onboard;
+                                if !o.wifi.busy && o.hit.is_none() {
+                                    let again = o.sel == i;
+                                    this.onboard.sel = i;
+                                    // A second click on the row joins it (or asks for its password).
+                                    if again {
+                                        this.wifi_enter();
+                                    }
+                                }
+                                cx.stop_propagation();
+                                cx.notify();
+                            }),
+                        )
+                }))
+            }
+        };
+        let rescan = div()
+            .id("ob-rescan")
+            .flex_none()
+            .h(px(28.0))
+            .px(px(12.0))
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .rounded(px(style::RADIUS))
+            .bg(style::key())
+            .border_1()
+            .border_color(style::edge())
+            .cursor_pointer()
+            .child(icon(Icon::Refresh, 12.0, if w.scanning { style::faint() } else { style::text() }))
+            .child(mono(10.0, if w.scanning { style::faint() } else { style::text() }, i18n::t(if w.scanning { "ob_wifi_scanning" } else { "ob_wifi_rescan" }).sentence()))
+            .child(mono(10.0, style::faint(), "TAB"))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _e, _w, cx| {
+                    this.onboard.rescan_wifi();
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            );
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(list)
+            .child(div().h(px(36.0)).flex().items_start().gap(px(12.0)).child(rescan).child(self.note_line("").flex_1().min_w(px(0.0))))
+            .into_any_element()
     }
 
     pub(crate) fn onboard_target(&self, vw: f32) -> Option<Target> {
@@ -1359,6 +2146,11 @@ impl Shell {
         let t = |k: &'static str| i18n::t(k).to_string();
         match o.step {
             Step::Lang => (t("ob_lang_title"), t("ob_lang_text")),
+            Step::Display => match &o.display.trial {
+                Some(tr) => (t("ob_display_keep_q"), i18n::tf("ob_display_back_in", tr.left(Instant::now()))),
+                None => (t("ob_display_title"), t("ob_display_text")),
+            },
+            Step::Wifi => (t("ob_wifi_title"), t("ob_wifi_text")),
             Step::Keyboard => (t("ob_kb_title"), t("ob_kb_text")),
             Step::Zone => (t("ob_zone_title"), t("ob_zone_text")),
             Step::Theme => (t("ob_theme_title"), t("ob_theme_text")),
@@ -1733,6 +2525,8 @@ impl Shell {
                 div().flex().flex_col().gap(px(8.0)).children(rows).child(div().h(px(4.0))).child(preview).into_any_element()
             }
             Step::Workspaces => self.ws_body(cx),
+            Step::Display => self.display_body(cx),
+            Step::Wifi => self.wifi_body(cx),
             Step::Brief => {
                 let time = format!("{:02}:{:02}", o.brief_at / 60, o.brief_at % 60);
                 let nudge = |id: &'static str, glyph: Icon, later: bool| {
@@ -2068,9 +2862,19 @@ impl Shell {
     /// The footer: BACK on the left; SKIP (Esc) and the step's primary key on the right.
     fn onboard_foot(&self, cx: &mut Context<Self>) -> gpui::Div {
         let o = &self.onboard;
-        let busy = o.key_busy || o.applying;
-        let back = onboard::before(o.step, o.paid).map(|_| self.foot_key("ob-back", i18n::t("ob_back").sentence(), Some("ALT ←"), false, cx, Shell::onboard_back));
+        let busy = o.key_busy || o.applying || o.display.busy || o.wifi.busy;
+        let trial = o.display.trial.is_some();
+        let back = onboard::before(o.step, o.paid).filter(|_| !(trial || o.display.busy || o.wifi.busy)).map(|_| self.foot_key("ob-back", i18n::t("ob_back").sentence(), Some("ALT ←"), false, cx, Shell::onboard_back));
+        let wifi_row = o.wifi.aps.as_ref().and_then(|a| a.get(o.sel));
         let primary = match o.step {
+            Step::Display if trial => Some("ob_keep"),
+            Step::Display if busy => None,
+            Step::Display if !o.display.unchanged(o.sel) => Some("ob_apply"),
+            Step::Wifi if busy || o.hit.is_some() => None,
+            Step::Wifi if o.wifi.target.is_some() => Some("ob_connect"),
+            Step::Wifi if wifi_row.is_some_and(|a| a.in_use) => Some("ob_continue"),
+            Step::Wifi if wifi_row.is_some() => Some("ob_connect"),
+            Step::Wifi => None,
             Step::Name if !o.name.text().trim().is_empty() => Some("ob_save"),
             Step::Password if o.pw.busy => None,
             Step::Password if !o.pw.has => Some("ob_pw_set"),
@@ -2086,6 +2890,8 @@ impl Shell {
         let skip_label = match o.step {
             Step::Name => "ob_dont_save",
             Step::Tour(_) => "ob_skip_key",
+            Step::Display if trial => "ob_revert",
+            Step::Wifi if o.wifi.target.is_some() => "ob_cancel",
             _ => "ob_skip",
         };
         let skip = (o.step != Step::Finish && !busy).then(|| self.foot_key("ob-skip", i18n::t(skip_label).sentence(), Some("ESC"), false, cx, Shell::onboard_skip));

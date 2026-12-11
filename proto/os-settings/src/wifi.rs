@@ -1,7 +1,9 @@
 //! Network: devices with their addresses, the Wi-Fi radio, visible and saved Wi-Fi networks (nmcli).
-//! Passwords go straight to nmcli as an argument and are never logged or stored by this app;
-//! NetworkManager keeps them in its own connection profile.
+//! Joining a new network is os-hw's (shared with the top bar and first-run setup): the password goes to
+//! nmcli in a private file, never on its command line, and is never logged or stored by this app;
+//! NetworkManager keeps it in its own connection profile.
 use crate::sys::{run, split_terse, CmdErr};
+use os_hw::wifi::{Fail, Sec};
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Device {
@@ -173,16 +175,21 @@ pub fn set_radio(on: bool) -> Result<(), CmdErr> {
     run("nmcli", &["radio", "wifi", if on { "on" } else { "off" }]).map(drop)
 }
 
-/// Connects to a visible or hidden network. The password only lives in this call's arguments.
-pub fn connect(ssid: &str, password: String, hidden: bool) -> Result<(), CmdErr> {
-    let mut args: Vec<&str> = vec!["device", "wifi", "connect", ssid];
-    if !password.is_empty() {
-        args.extend(["password", password.as_str()]);
-    }
-    if hidden {
-        args.extend(["hidden", "yes"]);
-    }
-    run("nmcli", &args).map(drop)
+/// Joins a visible network (`security`: its SECURITY column) or a hidden one (a password means WPA).
+pub fn connect(ssid: &str, security: Option<&str>, password: String, hidden: bool) -> Result<(), CmdErr> {
+    let sec = match security {
+        Some(s) => Sec::parse(s),
+        None if password.is_empty() => Sec::Open,
+        None => Sec::Psk,
+    };
+    os_hw::wifi::connect(ssid, sec, password, hidden).map_err(|e| match e {
+        Fail::Missing => CmdErr::Missing("nmcli".into()),
+        Fail::BadPassword => CmdErr::Failed(crate::i18n::t("wifi_bad_password").into()),
+        Fail::WrongPassword => CmdErr::Failed(crate::i18n::t("wifi_wrong_password").into()),
+        Fail::Timeout => CmdErr::Failed(crate::i18n::t("wifi_timeout").into()),
+        Fail::Enterprise => CmdErr::Failed(crate::i18n::t("wifi_enterprise").into()),
+        Fail::Other(s) => CmdErr::Failed(s),
+    })
 }
 
 /// Activates a saved profile (its password is already in NetworkManager).

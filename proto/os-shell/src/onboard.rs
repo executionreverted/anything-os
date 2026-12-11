@@ -1,7 +1,8 @@
-//! First-run setup, shown once in the Island: language, keyboard layout (with a field to test it), time
+//! First-run setup, shown once in the Island: language, the screen's resolution and scale (tried for 15 s
+//! before it stays; skipped when there is nothing to choose), keyboard layout (with a field to test it), time
 //! zone (a searchable list, or detected from the network on request), theme, the performance mode (balanced or
-//! turbo, preselected from how slow the machine looks, os_ui perf.rs), the name to call the user, the agent's
-//! provider, what the user does (intent workspaces with a starter desktop, starter.rs), the workspaces
+//! turbo, preselected from how slow the machine looks, os_ui perf.rs), the name to call the user, Wi-Fi (skipped
+//! when online already or without a Wi-Fi device), the agent's provider, what the user does (intent workspaces with a starter desktop, starter.rs), the workspaces
 //! themselves (Home and the picked ones: names, logos, hues; added or removed), whether a
 //! morning brief should run on weekdays and when (a scheduled job, os-rules job.rs), a five-key tour
 //! and the orb's first greeting. Every step can be skipped (Esc), the whole setup too; it is resumable:
@@ -18,6 +19,8 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Step {
     Lang,
+    /// The screen's resolution and scale (os-hw display.rs); a change waits 15 s for KEEP.
+    Display,
     /// The keyboard layout: a searchable list of xkb layouts and a field to type in with it.
     Keyboard,
     /// The time zone: a searchable list (DETECT asks the network).
@@ -28,6 +31,8 @@ pub(crate) enum Step {
     Name,
     /// Optional: a password for the account (locks the screen; onboardpw.rs).
     Password,
+    /// Joining a Wi-Fi network: the agent needs the network.
+    Wifi,
     /// Free models or the user's own key.
     Agent,
     /// Pasting and testing a key (only after choosing one's own key).
@@ -49,12 +54,14 @@ impl Step {
     pub fn id(self) -> String {
         match self {
             Step::Lang => "lang".into(),
+            Step::Display => "display".into(),
             Step::Keyboard => "keyboard".into(),
             Step::Zone => "zone".into(),
             Step::Theme => "theme".into(),
             Step::Speed => "speed".into(),
             Step::Name => "name".into(),
             Step::Password => "password".into(),
+            Step::Wifi => "wifi".into(),
             Step::Agent => "agent".into(),
             Step::Key => "key".into(),
             Step::Intents => "intents".into(),
@@ -68,12 +75,14 @@ impl Step {
     pub fn parse(s: &str) -> Option<Step> {
         Some(match s {
             "lang" => Step::Lang,
+            "display" => Step::Display,
             "keyboard" => Step::Keyboard,
             "zone" => Step::Zone,
             "theme" => Step::Theme,
             "speed" => Step::Speed,
             "name" => Step::Name,
             "password" => Step::Password,
+            "wifi" => Step::Wifi,
             "agent" => Step::Agent,
             "key" => Step::Key,
             "intents" => Step::Intents,
@@ -86,8 +95,8 @@ impl Step {
 
     pub fn phase(self) -> usize {
         match self {
-            Step::Lang | Step::Keyboard | Step::Zone | Step::Theme | Step::Speed | Step::Name | Step::Password => 0,
-            Step::Agent | Step::Key => 1,
+            Step::Lang | Step::Display | Step::Keyboard | Step::Zone | Step::Theme | Step::Speed | Step::Name | Step::Password => 0,
+            Step::Wifi | Step::Agent | Step::Key => 1,
             Step::Intents | Step::Workspaces | Step::Brief => 2,
             Step::Tour(_) => 3,
             Step::Finish => 4,
@@ -98,13 +107,15 @@ impl Step {
 /// The step after `s`; None once setup is over. `paid`: the user chose their own key.
 pub(crate) fn after(s: Step, paid: bool) -> Option<Step> {
     Some(match s {
-        Step::Lang => Step::Keyboard,
+        Step::Lang => Step::Display,
+        Step::Display => Step::Keyboard,
         Step::Keyboard => Step::Zone,
         Step::Zone => Step::Theme,
         Step::Theme => Step::Speed,
         Step::Speed => Step::Name,
         Step::Name => Step::Password,
-        Step::Password => Step::Agent,
+        Step::Password => Step::Wifi,
+        Step::Wifi => Step::Agent,
         Step::Agent if paid => Step::Key,
         Step::Agent | Step::Key => Step::Intents,
         Step::Intents => Step::Workspaces,
@@ -120,13 +131,15 @@ pub(crate) fn after(s: Step, paid: bool) -> Option<Step> {
 pub(crate) fn before(s: Step, paid: bool) -> Option<Step> {
     Some(match s {
         Step::Lang => return None,
-        Step::Keyboard => Step::Lang,
+        Step::Display => Step::Lang,
+        Step::Keyboard => Step::Display,
         Step::Zone => Step::Keyboard,
         Step::Theme => Step::Zone,
         Step::Speed => Step::Theme,
         Step::Name => Step::Speed,
         Step::Password => Step::Name,
-        Step::Agent => Step::Password,
+        Step::Wifi => Step::Password,
+        Step::Agent => Step::Wifi,
         Step::Key => Step::Agent,
         Step::Intents if paid => Step::Key,
         Step::Intents => Step::Agent,
@@ -420,6 +433,29 @@ pub(crate) fn has_default_route(v4: &str, v6: &str) -> bool {
     v4_default || v6_default
 }
 
+/// The Wi-Fi step asks only on a machine with a Wi-Fi device that is not online yet. `devices`: nmcli's
+/// `-t -f TYPE,STATE,CONNECTION device` (None: no NetworkManager, nothing setup could join with).
+pub(crate) fn wifi_needed(devices: Option<&str>, online: bool) -> bool {
+    let Some(text) = devices else { return false };
+    let (link, has_wifi) = os_hw::wifi::parse_devices(text);
+    has_wifi && link == os_hw::wifi::Link::None && !online
+}
+
+/// The display step asks only when there is something to choose (more than one resolution, or a
+/// HiDPI screen's scale); without an answer from the compositor it is skipped.
+pub(crate) fn display_needed(monitors: Option<&[os_hw::display::Monitor]>) -> bool {
+    os_hw::display::worth_asking(monitors.and_then(os_hw::display::main_monitor))
+}
+
+/// Where a step with nothing to ask leads: on in the direction the user was going.
+pub(crate) fn pass(s: Step, back: bool, paid: bool) -> Option<Step> {
+    if back {
+        before(s, paid).or(Some(s))
+    } else {
+        after(s, paid)
+    }
+}
+
 /// The entries a search keeps, in their order: every word of the query appears in the label (case and
 /// underscores ignored, so "new york" finds America/New_York and "turk" finds tr Turkish).
 pub(crate) fn search(labels: &[String], query: &str) -> Vec<usize> {
@@ -450,19 +486,21 @@ mod tests {
     #[test]
     fn steps_run_in_order_and_back() {
         let free = walk(false);
-        assert_eq!(free.len(), 17);
+        assert_eq!(free.len(), 19);
         assert!(!free.contains(&Step::Key), "free models need no key step");
-        assert_eq!(free[1..3], [Step::Keyboard, Step::Zone], "the keyboard and the zone follow the language");
-        assert_eq!(free[4], Step::Speed);
-        assert_eq!(free[6], Step::Password);
-        assert_eq!(free[8], Step::Intents);
-        assert_eq!(free[9], Step::Workspaces, "the workspaces step follows the picks");
-        assert_eq!(free[10], Step::Brief);
+        assert_eq!(free[1], Step::Display, "the screen right after the language, so every later step reads well");
+        assert_eq!(free[2..4], [Step::Keyboard, Step::Zone], "the keyboard and the zone follow");
+        assert_eq!(free[5], Step::Speed);
+        assert_eq!(free[7..10], [Step::Password, Step::Wifi, Step::Agent], "Wi-Fi comes before the agent that needs it");
+        assert_eq!(free[10], Step::Intents);
+        assert_eq!(free[11], Step::Workspaces, "the workspaces step follows the picks");
+        assert_eq!(free[12], Step::Brief);
         assert_eq!(*free.last().unwrap(), Step::Finish);
         let paid = walk(true);
-        assert_eq!(paid[8], Step::Key);
-        assert_eq!(paid[10], Step::Workspaces);
-        assert_eq!(paid.len(), 18);
+        assert_eq!(paid[10], Step::Key);
+        assert_eq!(paid[12], Step::Workspaces);
+        assert_eq!(paid.len(), 20);
+        assert_eq!(Step::Wifi.phase(), Step::Agent.phase(), "the network is part of the agent's phase");
         assert_eq!(Step::Workspaces.phase(), Step::Intents.phase(), "one phase with the picks");
         // Back retraces every forward step, the key step only for the user's own key.
         for (path, p) in [(free, false), (paid, true)] {
@@ -513,6 +551,40 @@ mod tests {
         assert!(!has_default_route(&lan_only, v6_lo), "a local network and lo's unreachable route are not online");
         assert!(has_default_route(head, v6_up), "IPv6 only counts too");
         assert!(!has_default_route("", ""), "no procfs: offline");
+    }
+
+    #[test]
+    fn the_wifi_step_asks_only_when_it_can_help() {
+        let ethernet = "ethernet:connected:Wired connection 1\nwifi:disconnected:\nloopback:connected (externally):lo\n";
+        let wifi_only = "wifi:disconnected:\nloopback:connected (externally):lo\n";
+        let joined = "wifi:connected:Cafe\\:5\n";
+        let vm = "ethernet:connected:Wired connection 1\n";
+        assert!(wifi_needed(Some(wifi_only), false), "a laptop on its first boot");
+        assert!(!wifi_needed(Some(ethernet), true), "online over ethernet");
+        assert!(!wifi_needed(Some(ethernet), false), "a wired link is up (the route may come a moment later)");
+        assert!(!wifi_needed(Some(joined), true), "joined already");
+        assert!(!wifi_needed(Some(vm), true), "no Wi-Fi device");
+        assert!(!wifi_needed(Some(wifi_only), true), "online some other way (a USB modem)");
+        assert!(!wifi_needed(Some(""), false), "NetworkManager lists no devices");
+        assert!(!wifi_needed(None, false), "no NetworkManager");
+    }
+
+    #[test]
+    fn the_display_step_asks_only_when_there_is_a_choice() {
+        let one = r#"[{"name":"Virtual-1","width":1280,"height":800,"refreshRate":60.0,"scale":1.0,"physicalWidth":0,"physicalHeight":0,"availableModes":["1280x800@60.00Hz"]}]"#;
+        let vm = r#"[{"name":"Virtual-1","width":1024,"height":768,"refreshRate":60.0,"scale":1.0,"availableModes":["1024x768@60.00Hz","1920x1080@60.00Hz"]}]"#;
+        let hidpi = r#"[{"name":"eDP-1","width":2880,"height":1800,"refreshRate":60.0,"scale":1.0,"physicalWidth":302,"physicalHeight":189,"availableModes":["2880x1800@60.00Hz"]}]"#;
+        let parse = |j: &str| os_hw::display::parse_monitors(j).unwrap();
+        assert!(!display_needed(Some(&parse(one))), "one mode, no HiDPI: skipped");
+        assert!(display_needed(Some(&parse(vm))), "a VM at 1024x768 that offers 1920x1080");
+        assert!(display_needed(Some(&parse(hidpi))), "one mode, but the scale to choose");
+        assert!(!display_needed(Some(&[])), "no monitor");
+        assert!(!display_needed(None), "no compositor");
+        // A skipped step passes on the way the user was going.
+        assert_eq!(pass(Step::Display, false, false), Some(Step::Keyboard));
+        assert_eq!(pass(Step::Display, true, false), Some(Step::Lang));
+        assert_eq!(pass(Step::Wifi, false, true), Some(Step::Agent));
+        assert_eq!(pass(Step::Wifi, true, true), Some(Step::Password));
     }
 
     #[test]

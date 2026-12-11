@@ -22,6 +22,9 @@ base64 = "0.22"
 # Wakes the top bar from its status threads (bar/).
 async-channel = "2"
 os-ui = { path = "../os-ui" }
+# Monitors (hyprctl) and Wi-Fi (nmcli), shared with Settings: the top bar's network panel, the 60 Hz on
+# battery (poweractions.rs), setup's display and Wi-Fi steps.
+os-hw = { path = "../os-hw" }
 # The secret-reference policy of url sources (secretgate.rs), shared with os-mcp's import plan.
 os-protect = { path = "../os-protect" }
 os-genui = { path = "../os-genui" }

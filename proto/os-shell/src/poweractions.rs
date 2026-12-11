@@ -9,8 +9,9 @@
 //!   output every DWELL (a modeset blanks some panels for a moment). The switched outputs are kept in
 //!   `$XDG_RUNTIME_DIR/os/hz60` for the way back.
 use crate::i18n;
+// The monitors, their modes and display.lua are os-hw's (shared with Settings > Display and setup).
+use os_hw::display::{display_lua_path, lua, parse_monitors, pinned, Monitor};
 use os_ui::powermode::Mode;
-use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant};
@@ -102,48 +103,9 @@ fn low_battery(prev: Mode, next: Mode) {
 
 // ---- 60 Hz on battery
 
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Monitor {
-    pub name: String,
-    pub width: u32,
-    pub height: u32,
-    pub refresh: f64,
-    pub scale: f64,
-    /// (width, height, refresh) from availableModes.
-    pub modes: Vec<(u32, u32, f64)>,
-}
-
-fn parse_mode(s: &str) -> Option<(u32, u32, f64)> {
-    let (res, rate) = s.trim().trim_end_matches("Hz").split_once('@')?;
-    let (w, h) = res.split_once('x')?;
-    Some((w.parse().ok()?, h.parse().ok()?, rate.parse().ok()?))
-}
-
-pub(crate) fn parse_monitors(json: &str) -> Vec<Monitor> {
-    let v: Value = serde_json::from_str(json).unwrap_or(Value::Null);
-    v.as_array()
-        .into_iter()
-        .flatten()
-        .map(|m| Monitor {
-            name: m["name"].as_str().unwrap_or("").to_string(),
-            width: m["width"].as_u64().unwrap_or(0) as u32,
-            height: m["height"].as_u64().unwrap_or(0) as u32,
-            refresh: m["refreshRate"].as_f64().unwrap_or(0.0),
-            scale: m["scale"].as_f64().unwrap_or(1.0),
-            modes: m["availableModes"].as_array().into_iter().flatten().filter_map(|x| x.as_str().and_then(parse_mode)).collect(),
-        })
-        .collect()
-}
-
 /// The built-in panel's connectors.
 pub(crate) fn built_in(name: &str) -> bool {
     ["eDP", "LVDS", "DSI"].iter().any(|p| name.starts_with(p))
-}
-
-/// The user pinned a mode for this output in Settings > Display (display.lua).
-pub(crate) fn pinned(display_lua: &str, name: &str) -> bool {
-    let needle = format!("output = \"{name}\"");
-    display_lua.lines().any(|l| l.contains("hl.monitor") && l.contains(&needle))
 }
 
 /// The Lua that drops `m` to 60 Hz on battery: a built-in panel above 60 Hz, not pinned, with a
@@ -153,17 +115,12 @@ pub(crate) fn to_60(m: &Monitor, display_lua: &str) -> Option<String> {
         return None;
     }
     let (w, h, r) = m.modes.iter().copied().filter(|(w, h, r)| *w == m.width && *h == m.height && (*r - 60.0).abs() < 0.6).min_by(|a, b| (a.2 - 60.0).abs().total_cmp(&(b.2 - 60.0).abs()))?;
-    Some(format!("hl.monitor({{ output = \"{}\", mode = \"{w}x{h}@{r:.2}\", position = \"auto\", scale = {} }})", m.name, fmt_scale(m.scale)))
+    Some(lua(&m.name, &format!("{w}x{h}@{r:.2}"), m.scale))
 }
 
 /// The Lua that gives `m` its preferred mode back (hyprland.lua's default for every output).
 pub(crate) fn back(m: &Monitor) -> String {
-    format!("hl.monitor({{ output = \"{}\", mode = \"preferred\", position = \"auto\", scale = {} }})", m.name, fmt_scale(m.scale))
-}
-
-fn fmt_scale(s: f64) -> String {
-    let t = format!("{s:.2}");
-    t.trim_end_matches('0').trim_end_matches('.').to_string()
+    lua(&m.name, "preferred", m.scale)
 }
 
 fn hz60_on() -> bool {
@@ -198,10 +155,10 @@ fn refresh(mode: Mode, last: &mut Option<Instant>) -> Option<Duration> {
     if want == !done.is_empty() && !want {
         return None;
     }
-    let monitors = parse_monitors(&run("hyprctl", &["monitors", "-j"])?);
-    let lua = std::fs::read_to_string(crate::home_dir().join(".config/os/display.lua")).unwrap_or_default();
+    let monitors = parse_monitors(&run("hyprctl", &["monitors", "-j"])?).unwrap_or_default();
+    let pins = std::fs::read_to_string(display_lua_path()).unwrap_or_default();
     let todo: Vec<(String, String)> = if want {
-        monitors.iter().filter(|m| !done.contains(&m.name)).filter_map(|m| to_60(m, &lua).map(|l| (m.name.clone(), l))).collect()
+        monitors.iter().filter(|m| !done.contains(&m.name)).filter_map(|m| to_60(m, &pins).map(|l| (m.name.clone(), l))).collect()
     } else {
         monitors.iter().filter(|m| done.contains(&m.name)).map(|m| (m.name.clone(), back(m))).collect()
     };
@@ -314,7 +271,7 @@ mod tests {
 
     #[test]
     fn only_a_fast_built_in_panel_drops_to_60_hz() {
-        let m = parse_monitors(MONITORS);
+        let m = parse_monitors(MONITORS).unwrap();
         assert_eq!(to_60(&m[0], ""), Some(r#"hl.monitor({ output = "eDP-1", mode = "2560x1600@60.00", position = "auto", scale = 1.25 })"#.into()));
         assert_eq!(to_60(&m[1], ""), None, "an external monitor is left alone");
         assert_eq!(to_60(&m[2], ""), None, "a 60 Hz panel has nothing to drop");

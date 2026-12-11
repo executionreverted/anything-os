@@ -113,24 +113,6 @@ pub fn has(prog: &str) -> bool {
     std::env::var_os("PATH").map_or(false, |p| std::env::split_paths(&p).any(|d| d.join(prog).is_file()))
 }
 
-/// Splits one `nmcli -t` line: fields are ':'-separated, literal ':' and '\' are backslash-escaped.
-pub fn split_terse(line: &str) -> Vec<String> {
-    let mut out = vec![String::new()];
-    let mut chars = line.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' => {
-                if let Some(n) = chars.next() {
-                    out.last_mut().unwrap().push(n);
-                }
-            }
-            ':' => out.push(String::new()),
-            c => out.last_mut().unwrap().push(c),
-        }
-    }
-    out
-}
-
 /// Starts `prog args` and calls `on_line` for each line it prints, restarting it 5 s after it exits
 /// (a daemon restart). Returns at once if the program is missing; stops when `on_line` returns false.
 pub fn follow(prog: &'static str, args: &'static [&'static str], mut on_line: impl FnMut(&str) -> bool + Send + 'static) {
@@ -153,13 +135,3 @@ pub fn follow(prog: &'static str, args: &'static [&'static str], mut on_line: im
     });
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn terse_fields() {
-        assert_eq!(split_terse("*:Cafe\\:5:40"), vec!["*", "Cafe:5", "40"]);
-        assert_eq!(split_terse(""), vec![""]);
-    }
-}

@@ -8,6 +8,8 @@ edition = "2021"
 gpui = { package = "gpui-pre", version = "=0.3.15" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", features = ["font-kit", "wayland"] }
 os-ui = { path = "../os-ui" }
+# Monitors (hyprctl) and Wi-Fi (nmcli), shared with the shell's top bar and first-run setup.
+os-hw = { path = "../os-hw" }
 os-wsfiles = { path = "../os-wsfiles" }
 os-keybinds = { path = "../os-keybinds" }
 # The agent's memories (sections/memory.rs); chrono dates them.

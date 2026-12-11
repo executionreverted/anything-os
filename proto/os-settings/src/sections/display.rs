@@ -65,7 +65,7 @@ impl Settings {
     fn apply_mode(&mut self, name: String, p: Pick, cx: &mut Context<Self>) {
         self.display_busy = true;
         self.display_msg = None;
-        self.bg(cx, move || sys::apply_monitor(&name, p.w, p.h, p.rate, p.scale), move |this, r, cx| {
+        self.bg(cx, move || os_hw::display::apply(&name, &p), move |this, r, cx| {
             this.display_busy = false;
             this.display_msg = r.err().map(Err);
             this.load_display(cx);
