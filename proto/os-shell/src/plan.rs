@@ -588,7 +588,8 @@ impl Plan {
                 let head = match running.filter(|_| e.status == Status::Current) {
                     Some(c) if c.arg.is_empty() => i18n::t(c.kind.verb()).to_string(),
                     Some(c) => format!("{} {}", i18n::t(c.kind.verb()), c.arg),
-                    None => fill(i18n::t("plan_step"), &[&(i + 1).to_string()]),
+                    // No running call: the verb of the last one it ran, else nothing (the count is in the head).
+                    None => last.map(|c| i18n::t(c.kind.verb()).to_string()).unwrap_or_default(),
                 };
                 Cell {
                     kind: last.map_or(Kind::Step, |c| c.kind),
@@ -1136,7 +1137,7 @@ mod tests {
         assert_eq!(cells.iter().map(|c| c.status).collect::<Vec<_>>(), vec![Status::Current, Status::Upcoming, Status::Upcoming]);
         assert_eq!(cells[0].head, format!("{} cargo test", i18n::t("plan_run")));
         assert_eq!(cells[0].body, "Run the tests");
-        assert_eq!(cells[1].head, fill(i18n::t("plan_step"), &["2"]));
+        assert_eq!(cells[1].head, "", "an entry with no call yet has no kicker");
         assert_eq!(cells[2].kind, Kind::Step);
         // The entry finishes, the next runs: the call stays with the entry it ran under.
         p.on_update(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "completed"}), at(t0, 2000));
@@ -1299,7 +1300,7 @@ mod tests {
     #[test]
     fn every_string_is_translated() {
         for k in [
-            "plan_run", "plan_edit", "plan_read", "plan_find", "plan_fetch", "plan_delete", "plan_move", "plan_think", "plan_other", "plan_step",
+            "plan_run", "plan_edit", "plan_read", "plan_find", "plan_fetch", "plan_delete", "plan_move", "plan_think", "plan_other",
             "plan_stop", "plan_stopping", "plan_output", "plan_failed", "plan_no_output", "plan_receipt_done", "plan_receipt_stopped",
         ] {
             assert!(!i18n::t(k).is_empty() && i18n::t(k) != k, "{k}");

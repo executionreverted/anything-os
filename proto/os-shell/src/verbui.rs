@@ -897,7 +897,6 @@ impl Shell {
             .rounded(px(style::RADIUS_KEY))
             .bg(style::agent())
             .when(!on, |r| r.opacity(0.86))
-            .child(div().flex_none().h(px(22.0)).px(px(7.0)).flex().items_center().rounded(px(style::RADIUS_INDEX)).border_1().border_color(ink).child(mono(10.0, ink, i18n::t("verb_do").to_string())))
             .child(div().flex_1().min_w_0().truncate().font_family(style::sans()).text_size(px(15.0)).text_color(ink).child(d.label.clone()))
             .child(mono(9.0, ink, d.tag.clone()))
             .child(mono(13.0, ink, "⏎".into()))

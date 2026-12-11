@@ -37,7 +37,7 @@ use crate::i18n::Sentence;
 use crate::workspaces::WsDef;
 use crate::{i18n, style, Shell};
 use gpui::{canvas, div, prelude::*, px, AnyElement, Context, MouseButton, ScrollHandle, SharedString};
-use os_ui::icons::{icon, Icon};
+use os_ui::icons::{icon, tip, Icon};
 use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -54,8 +54,8 @@ const CAT_H: f32 = 30.0;
 const FOOT_H: f32 = 34.0;
 /// Between two widgets, and under a preview before its name.
 const CARD_GAP: f32 = 24.0;
-/// A widget's name, its line and its size keys under the preview.
-const CAPTION_H: f32 = 52.0;
+/// A widget's name and its size keys under the preview (its line is the name's tooltip).
+const CAPTION_H: f32 = 28.0;
 /// The tallest the panel grows: the screen less the top bar and the dock.
 const MAX_H: f32 = 820.0;
 /// Room the dock, its caption tabs and the gap take at the bottom of the dock layer surface.
@@ -923,14 +923,14 @@ impl Shell {
                         .items_center()
                         .gap(px(10.0))
                         .child(crate::tile::header_name(&p.title.sentence(), w - 58.0, &pal))
-                        .child(crate::tile::hue_chip(p.plate, &pal)),
+                        .children(crate::tile::hue_chip(p.plate)),
                 )
                 .child(div().flex_none().h(px(1.0)).bg(pal.rule))
                 .child(div().flex_1().min_h_0().flex().flex_col().pt(px(14.0)).px(px(20.0)).pb(px(17.0)).child(div().flex_1().min_h_0().overflow_hidden().child(body))),
         )
     }
 
-    /// One widget: its preview, its name and line, and its size keys. Clicking the preview adds the
+    /// One widget: its preview, its name (its line in the tooltip), and its size keys. Clicking the preview adds the
     /// widget, dragging it places it on the desktop (`catalog_pointer_move`).
     fn render_card(&self, e: &Entry, size: &str, selected: bool, adding: bool, cx: &mut Context<Self>) -> AnyElement {
         let Some(preview) = self.render_preview(e, size, selected, cx) else { return div().into_any_element() };
@@ -1007,20 +1007,18 @@ impl Shell {
                     }),
                 )
         }));
-        let caption = div()
-            .h(px(CAPTION_H))
-            .flex()
-            .flex_col()
-            .gap(px(4.0))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
-                    .child(div().flex_1().min_w_0().truncate().font_family(style::sans()).text_size(px(14.0)).text_color(style::text()).child(e.name.clone()))
-                    .child(sizes),
-            )
-            .child(div().truncate().font_family(style::sans()).text_size(px(12.0)).text_color(style::muted()).child(e.about.clone()));
+        let about = e.about.clone();
+        let name = div()
+            .id(SharedString::from(format!("cat-name-{}", e.id)))
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .font_family(style::sans())
+            .text_size(px(14.0))
+            .text_color(style::text())
+            .child(e.name.clone())
+            .when(!about.is_empty(), |d| d.tooltip(tip(about)));
+        let caption = div().h(px(CAPTION_H)).flex().items_center().gap(px(10.0)).child(name).child(sizes);
         div().flex_none().w(px(w.max(260.0))).flex().flex_col().gap(px(10.0)).child(frame).child(caption).into_any_element()
     }
 }

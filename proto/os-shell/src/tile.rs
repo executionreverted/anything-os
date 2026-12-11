@@ -1,5 +1,5 @@
-//! One tile on the grid (Instrument Grid): a 34 px header strip (its index on the workspace, the name in
-//! tracked mono caps, a pin when the user pinned it, the square hue chip, the edit-mode keys) over a 1 px
+//! One tile on the grid (Instrument Grid): a 34 px header strip (the name in tracked mono, a pin when the
+//! user pinned it, the square hue chip, the edit-mode keys) over a 1 px
 //! seam, then the body (the agent's spec), the tile's next-step chips, the footer (a broken source's reason and
 //! retry key), the print-in cover and the resize grip. Every tile is the theme's one panel colour;
 //! a failing or attention state tints the cell (`cell_state`).
@@ -69,14 +69,10 @@ pub(crate) fn header_name(name: &str, room: f32, pal: &Palette) -> gpui::Div {
         .child(name)
 }
 
-/// The square 8 px hue chip (never a pill): the tile's plate, else its workspace's hue; an open square in
-/// the faint ink when it has neither.
-pub(crate) fn hue_chip(hue: Option<Plate>, pal: &Palette) -> gpui::Div {
-    let chip = div().flex_none().size(px(8.0));
-    match hue {
-        Some(p) => chip.bg(p.fill()),
-        None => chip.border_1().border_color(pal.faint),
-    }
+/// The square 8 px hue chip (never a pill): the tile's plate, else its workspace's hue; nothing when it
+/// has neither.
+pub(crate) fn hue_chip(hue: Option<Plate>) -> Option<gpui::Div> {
+    hue.map(|p| div().flex_none().size(px(8.0)).bg(p.fill()))
 }
 
 /// The cell's state: the content's hero (os_genui::cell_state), raised by the source's health. A broken
@@ -153,7 +149,7 @@ impl Shell {
             .when(pinned, |d| {
                 d.child(div().id(gpui::SharedString::from(format!("pin-{id}"))).flex_none().tooltip(tip(i18n::t("pinned"))).child(icon(Icon::Pin, 12.0, gpui::Hsla::from(pal.muted))))
             })
-            .child(hue_chip(self.tile_hue(id), &pal))
+            .children(hue_chip(self.tile_hue(id)))
             // A double click on the header opens the tile's edit sheet (tileedit.rs).
             .on_mouse_down(
                 MouseButton::Left,
@@ -637,7 +633,7 @@ impl Shell {
                     .items_center()
                     .gap(px(10.0))
                     .child(header_name(&title.as_ref().sentence(), d.w - 2.0 * PAD_X - 18.0, &pal))
-                    .child(hue_chip(hue, &pal)),
+                    .children(hue_chip(hue)),
             )
             .child(div().flex_none().h(px(SEAM)).bg(pal.rule))
             .into_any_element()
