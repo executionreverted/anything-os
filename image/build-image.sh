@@ -262,7 +262,7 @@ systemctl enable cups.socket >/dev/null 2>&1
 systemctl enable ollama.service >/dev/null 2>&1
 # Claude Code is not in the Arch repositories (OpenCode and Codex are: opencode, openai-codex, in the list
 # above), so it comes from npm into the system prefix: /usr/bin/claude, /usr/lib/node_modules. No login or key.
-npm install -g --prefix /usr --no-fund --no-audit @anthropic-ai/claude-code >/dev/null
+npm install -g --prefix /usr --no-fund --no-audit --allow-scripts=@anthropic-ai/claude-code @anthropic-ai/claude-code >/dev/null
 test -x /usr/bin/claude
 npm cache clean --force >/dev/null 2>&1
 rm -rf /root/.npm
