@@ -422,6 +422,12 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "h_companion_bubble" => ("Short replies appear in a bubble over the companion; long ones stay in the conversation.", "Kısa yanıtlar yoldaşın üstünde bir balonda görünür; uzunlar konuşmada kalır."),
         "companion_bubble_orb" => ("Only with Nib or Oru", "Yalnızca Nib ya da Oru ile"),
         "grp_bar" => ("Top bar", "Üst çubuk"),
+        "grp_dock" => ("Dock", "Dock"),
+        "l_dock_scale" => ("Dock size", "Dock boyutu"),
+        "h_dock_scale" => (
+            "How big the dock's keys and orb are. Hold Alt over the dock to resize it from its corners.",
+            "Dock'taki tuşların ve küreciğin büyüklüğü. Köşelerinden boyutlandırmak için Dock'un üzerinde Alt'a basılı tutun.",
+        ),
         "l_bar_bluetooth" => ("Bluetooth", "Bluetooth"),
         "h_bar_bluetooth" => ("The radio and paired devices; hidden without an adapter.", "Radyo ve eşlenmiş cihazlar; adaptör yoksa gizli."),
         "l_bar_layout" => ("Keyboard layout", "Klavye düzeni"),

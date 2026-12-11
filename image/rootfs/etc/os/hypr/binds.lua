@@ -427,9 +427,19 @@ for _, combo in ipairs(switch_keys) do
         end
     end
 end
+-- Alt held over the dock shows its resize handles (os-shell dockscale.rs): Alt's press and release are
+-- told to the shell from the same raw event. The event only watches: Alt still reaches the focused app
+-- and every bind with it.
+local DOCK_ALT = {}
+for _, code in ipairs(MOD_CODES.ALT) do
+    DOCK_ALT[code] = true
+end
 local key_event = type(hl.on) == "function" and pcall(hl.on, "input.keyboard.key", function(code, _, state)
     if state == 0 and release_codes[code] then
         on_switch_release()
+    end
+    if DOCK_ALT[code] and (state == 0 or state == 1) then
+        hl.dispatch(hl.dsp.exec_cmd(OSCTL .. " dock alt " .. (state == 1 and "down" or "up")))
     end
 end)
 if not key_event then

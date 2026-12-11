@@ -1267,6 +1267,8 @@ fn pair(key: &str) -> Option<(&'static str, &'static str)> {
         "bell_min" => ("{}m", "{} dk"),
         "bell_hour" => ("{}h", "{} sa"),
         "bell_dial_tip" => ("Agents waiting for you: {}", "Seni bekleyen ajanlar: {}"),
+        // The dock's resize handles (dockscale.rs).
+        "dock_resize_tip" => ("Drag to resize the dock, double-click for the default size", "Dock'u boyutlandırmak için sürükleyin, varsayılan boyut için çift tıklayın"),
         // The companion's speech bubble (companion.rs).
         "bubble_more" => ("Full reply", "Yanıtın tamamı"),
         "bubble_more_tip" => ("Open the conversation", "Konuşmayı aç"),

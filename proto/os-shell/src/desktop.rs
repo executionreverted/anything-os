@@ -22,6 +22,12 @@ pub const ROW_H: f32 = 168.0;
 pub const GAP: f32 = 14.0;
 pub(crate) const TOP: f32 = 76.0;
 pub(crate) const BOTTOM_RESERVE: f32 = 150.0;
+
+/// What the desktop grid keeps clear above the screen's bottom edge: `BOTTOM_RESERVE` at the dock's
+/// default size, more or less as the dock's band grows or shrinks (dockscale.rs).
+pub(crate) fn bottom_reserve() -> f32 {
+    BOTTOM_RESERVE + crate::dockscale::band_extra(crate::dockscale::shown())
+}
 /// Ghost module holding the place of a tile the agent is building.
 pub(crate) const GHOST: &str = "~building";
 /// The place a widget dragged out of the catalog would take (its preview follows the pointer).
@@ -169,6 +175,10 @@ pub struct Desktop {
     pub(crate) dock_pointer: crate::dock::HoverGrace,
     /// The dock surface's input region as last sent (it is sent again only when it changes).
     pub(crate) dock_region: Option<Vec<[i32; 4]>>,
+    /// The dock's resize handles: Alt held, the pointer on a handle, a drag (dockscale.rs).
+    pub(crate) dock_resize: crate::dockscale::Resize,
+    /// The dock scale the dock surface's exclusive zone and height were last set for (dockscale.rs).
+    pub(crate) dock_applied: Option<u8>,
     pub(crate) shelf_hover: bool,
     /// The window shelf rising out of the Island and sinking back (dock.rs).
     pub(crate) shelf: os_ui::motion::Presence,
@@ -327,6 +337,8 @@ impl Desktop {
             dock_hover: false,
             dock_pointer: Default::default(),
             dock_region: None,
+            dock_resize: Default::default(),
+            dock_applied: None,
             shelf_hover: false,
             shelf: os_ui::motion::Presence::new(os_ui::motion::Preset::Pop),
             sheet: os_ui::reveal::Reveal::new(),
@@ -443,7 +455,7 @@ impl Shell {
         let shown = self.ws_shown(&self.canvas.order);
         let grid_w = (vw - 96.0).min(1320.0).max(600.0);
         let col_w = (grid_w - GAP * (COLS as f32 - 1.0)) / COLS as f32;
-        let (left, top, bottom) = ((vw - grid_w) / 2.0, TOP, vh - BOTTOM_RESERVE);
+        let (left, top, bottom) = ((vw - grid_w) / 2.0, TOP, vh - bottom_reserve());
         let full = Cells { cols: COLS, col_w, row_h: ROW_H };
         self.desk.full = full;
         let composing = self.ws_composing().map(String::from);
@@ -970,7 +982,7 @@ impl Shell {
     pub(crate) fn place_move(&mut self, x: f32, y: f32) -> bool {
         let Some(p) = self.desk.placing.as_ref() else { return false };
         self.desk.pointer = (x, y);
-        let over_dock = self.desk.view_h > 0.0 && y > self.desk.view_h - crate::surfaces::DOCK_ZONE;
+        let over_dock = self.desk.view_h > 0.0 && y > self.desk.view_h - crate::dockscale::zone_now();
         let pitch = (self.desk.full.col_w + GAP, ROW_H + GAP);
         let cell = (!over_dock).then(|| crate::layout::cell_under((x, y), p.grab, self.desk.grid, self.desk.scroll, pitch, p.cells.0, p.cell));
         if cell != p.cell {

@@ -12,7 +12,7 @@
 //! When: the state loop sees the focused window change (apps.rs reads it on Hyprland's events) and
 //! ranks once `DEBOUNCE` after the last change. Nothing polls; the rail is drawn only when the desktop
 //! surface draws anyway.
-use crate::desktop::{BOTTOM_RESERVE, GAP, ROW_H, TOP};
+use crate::desktop::{GAP, ROW_H, TOP};
 use crate::gravity::{self, FocusCtx, Learn, Primary, Ranked, TileMeta, RAIL_W};
 use crate::i18n::Sentence;
 use crate::{i18n, style, Shell};
@@ -246,7 +246,7 @@ impl Shell {
     pub(crate) fn render_rail(&mut self, vw: f32, vh: f32, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let x0 = vw - RAIL_W;
         let (x, w) = (x0 + PAD, RAIL_W - 2.0 * PAD);
-        let bottom = vh - BOTTOM_RESERVE;
+        let bottom = vh - crate::desktop::bottom_reserve();
         // The grid's crop marks belong to the bento: os-backdrop hides them (cols 0).
         self.backdrop.grid(crate::backdrop_client::Grid { x: 0.0, y: 0.0, dx: 0.0, dy: 0.0, cols: 0, top: crate::desktop::MARKS_TOP, edit: false });
         let ranked: Vec<Ranked> = self.gravity.ranked.iter().filter(|r| self.canvas.views.contains_key(&r.id)).cloned().collect();

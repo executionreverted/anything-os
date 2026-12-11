@@ -8,17 +8,16 @@
 use crate::fx::Fx;
 use crate::i18n::Sentence;
 use crate::desktop::pixels;
+use crate::dockscale::{self, Dims};
 use crate::island::{self, stage_wants, Panel, Placed, Slot, Target, Top};
 use crate::mention::{display_path, Pick};
 use crate::{apps, home_dir, i18n, orb, style, voice, AgentState, Shell};
 use gpui::{canvas, div, prelude::*, px, relative, AnyElement, Context, ExternalPaths, MouseButton, MouseDownEvent};
 use std::time::{Duration, Instant};
 
-const ORB: f32 = 76.0;
 /// The orb's size while the input is open.
 const ORB_OPEN: f32 = 44.0;
-/// Height of the closed dock, and of the open one with one row of text.
-const CLOSED_H: f32 = ORB + 16.0;
+/// Height of the open dock with one row of text (the closed dock's: dockscale.rs `Dims`).
 const OPEN_H: f32 = 68.0;
 /// One row of the text input; the open dock grows by this per extra row.
 const INPUT_ROW: f32 = 22.0;
@@ -40,8 +39,6 @@ const MONO_10_CH: f32 = 6.2;
 /// The picker's rows and its hint line.
 const PICK_ROW: f32 = 36.0;
 const PICK_HEAD: f32 = 30.0;
-/// The recent conversations' key on the orb's rim.
-const SESSIONS_KEY: f32 = 20.0;
 /// The settings panel's height until it has been measured once.
 const SETTINGS_GUESS: f32 = 420.0;
 /// The tallest the settings panel stands: with the dock under it, it stays inside the dock surface
@@ -50,7 +47,7 @@ const SETTINGS_MAX_H: f32 = 600.0;
 
 /// Key places on the closed dock: the keys split evenly around the orb, so an odd count gets one
 /// invisible spacer key on the right and the orb always sits in the middle.
-fn key_slots() -> usize {
+pub(crate) fn key_slots() -> usize {
     apps::APPS.len().div_ceil(2) * 2
 }
 
@@ -72,8 +69,13 @@ pub(crate) struct Column {
 /// The column on a screen `vw` wide with `slots` dock keys; `plan_cells`: the Plan Strip shows that many
 /// step cells.
 pub(crate) fn column(vw: f32, slots: usize, plan_cells: Option<usize>) -> Column {
-    let slots = slots as f32;
-    let closed = slots * apps::KEY + slots * 12.0 + ORB + 6.0 + 32.0;
+    column_at(vw, slots, plan_cells, &Dims::new(os_ui::look::DOCK_SCALE_DEFAULT))
+}
+
+/// The column with the dock at `d`'s size: the closed dock follows the scale, and the open input stays
+/// at least 40 px wider than it.
+pub(crate) fn column_at(vw: f32, slots: usize, plan_cells: Option<usize>, d: &Dims) -> Column {
+    let closed = d.closed_w(slots);
     let input = (vw - 120.0).min(640.0).max(closed + 40.0);
     let w = plan_cells.map_or(input, |n| crate::plan::strip_w(n, vw).max(input));
     Column { closed, input, w }
@@ -161,10 +163,15 @@ impl Shell {
         self.open_input();
     }
 
+    /// The dock's size this frame: the scale a handle drag shows, else the setting the screen has room for.
+    pub(crate) fn dock_dims(&self) -> Dims {
+        Dims::new(self.desk.dock_resize.pct(dockscale::shown()))
+    }
+
     /// The dock's closed width (keys + orb) and its open width: the column's (`column`).
     fn dock_widths(&mut self, vw: f32) -> (f32, f32) {
         let cells = self.plan_up().then(|| self.island.plan.cells().len());
-        let c = column(vw, key_slots(), cells);
+        let c = column_at(vw, key_slots(), cells, &self.dock_dims());
         self.desk.dock_closed_w = c.closed;
         self.desk.dock_input_w = c.input;
         self.desk.dock_full_w = c.w;
@@ -251,8 +258,15 @@ impl Shell {
         // The panels' glass follows the theme's window opacity (Settings > Appearance) at the next frame.
         os_ui::look::refresh();
         let (center, base) = (vw / 2.0, vh - 24.0);
+        // The dock's size (dockscale.rs): the setting, held to what the screen has room for.
+        let screen_h = if self.desk.view_h > 0.0 { self.desk.view_h } else { vh };
+        dockscale::set_shown(dockscale::effective(os_ui::look::look().dock_scale, screen_h));
+        let dims = self.dock_dims();
         let (closed_w, full_w) = self.dock_widths(vw);
-        self.island.set_scale(closed_w, vw - 120.0);
+        // The panels' size scale stands on the dock up to its default size; a bigger dock keeps the
+        // default's steps (text does not grow with it, so the panels need no more room).
+        let base_w = Dims::new(dims.pct.min(os_ui::look::DOCK_SCALE_DEFAULT)).closed_w(key_slots());
+        self.island.set_scale(base_w, vw - 120.0);
 
         // What every segment wants this frame.
         let swallowing = self.island.swallow.as_ref().map(|(_, at)| at.elapsed() < SWALLOW_FADE);
@@ -261,7 +275,7 @@ impl Shell {
         let dock = if open {
             Target::new(full_w, OPEN_H + (rows.max(1) - 1) as f32 * INPUT_ROW, style::RADIUS_BODY)
         } else {
-            Target::new(closed_w, CLOSED_H, style::RADIUS_BODY)
+            Target::new(closed_w, dims.closed_h, dims.r)
         };
         self.island.want(Slot::Dock, Some(dock));
         self.island.keys.to(if open || self.input_openness() > 0.15 { 0.0 } else { 1.0 });
@@ -353,6 +367,10 @@ impl Shell {
         // The companion's speech bubble stands on the same top edge (companion.rs).
         out.extend(self.render_bubble(vw, top, cx));
         out.extend(self.render_ws_layer(vw, vh, dock_h, cx));
+        // The resize handles at the closed dock's top corners while Alt is held over it (dockscale.rs).
+        if let Some(dock) = placed.iter().find(|p| p.slot == Slot::Dock) {
+            out.extend(self.render_resize_handles(dock, openness < 0.05 && !self.desk.typing, cx));
+        }
         self.cue_dock(&placed, wanted.0, wanted.1, wanted.2);
         out
     }
@@ -729,7 +747,8 @@ impl Shell {
         };
         self.desk.orb.track(mode);
         let (mode, orb_face) = self.orb_face(mode);
-        let orb_size = (ORB - (ORB - ORB_OPEN) * openness + self.island.breath.get()).max(24.0);
+        let dims = self.dock_dims();
+        let orb_size = (dims.orb - (dims.orb - ORB_OPEN) * openness + self.island.breath.get()).max(24.0);
         let well = orb_size + 6.0;
         let orb_x = (w - well) / 2.0 + (16.0 - (w - well) / 2.0) * openness;
 
@@ -841,21 +860,22 @@ impl Shell {
         let keys_alpha = self.island.keys.get();
         if keys_alpha > 0.01 {
             let half = key_slots() / 2;
-            let (mid, well_closed) = (w / 2.0, ORB + 6.0);
-            let key_y = (h - (apps::KEY + apps::PLINTH)) / 2.0;
+            let (mid, well_closed, key, gap) = (w / 2.0, dims.well(), dims.key, dims.gap);
+            let key_y = (h - (key + dims.plinth)) / 2.0;
             for (i, app) in apps::APPS.iter().enumerate() {
                 let x = if i < half {
-                    mid - well_closed / 2.0 - 12.0 - (half - i) as f32 * apps::KEY - (half - 1 - i) as f32 * 12.0
+                    mid - well_closed / 2.0 - gap - (half - i) as f32 * key - (half - 1 - i) as f32 * gap
                 } else {
-                    mid + well_closed / 2.0 + 12.0 + (i - half) as f32 * (apps::KEY + 12.0)
+                    mid + well_closed / 2.0 + gap + (i - half) as f32 * (key + gap)
                 };
-                dock = dock.child(div().absolute().left(px(x)).top(px(key_y)).opacity(keys_alpha).child(self.render_app_key(app, cx)));
+                dock = dock.child(div().absolute().left(px(x)).top(px(key_y)).opacity(keys_alpha).child(self.render_app_key(app, &dims, cx)));
             }
         }
         dock = dock.child(orb_el);
         // The recent conversations' key, set into the orb's rim at the lower right: it shows while the
         // closed dock is hovered or the list is open, and toggles the list.
         let sessions_open = self.island.sessions.open;
+        let rim = dims.rim_key;
         if openness < 0.05 && (self.desk.dock_hover || sessions_open) {
             let (cx0, cy0) = (orb_x + well / 2.0, h / 2.0);
             let at = well / 2.0 * 0.76;
@@ -863,9 +883,9 @@ impl Shell {
                 div()
                     .id("orb-sessions")
                     .absolute()
-                    .left(px(cx0 + at - SESSIONS_KEY / 2.0))
-                    .top(px(cy0 + at - SESSIONS_KEY / 2.0))
-                    .size(px(SESSIONS_KEY))
+                    .left(px(cx0 + at - rim / 2.0))
+                    .top(px(cy0 + at - rim / 2.0))
+                    .size(px(rim))
                     .rounded_full()
                     .flex()
                     .items_center()
@@ -876,7 +896,7 @@ impl Shell {
                     .cursor_pointer()
                     .hover(|s| s.border_color(style::edge_lit()))
                     .tooltip(os_ui::icons::tip(i18n::t("m_sessions").to_string()))
-                    .child(os_ui::icons::icon(if sessions_open { os_ui::icons::Icon::ChevronDown } else { os_ui::icons::Icon::ChevronUp }, 11.0, style::text()))
+                    .child(os_ui::icons::icon(if sessions_open { os_ui::icons::Icon::ChevronDown } else { os_ui::icons::Icon::ChevronUp }, (11.0 * dims.scale()).round(), style::text()))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _e, _w, cx| {
@@ -892,12 +912,12 @@ impl Shell {
         if self.mic_key_shown((openness < 0.05 && self.desk.dock_hover) || self.desk.typing) {
             let (cx0, cy0) = (orb_x + well / 2.0, h / 2.0);
             let at = well / 2.0 * 0.76;
-            dock = dock.child(self.render_mic_key(cx0 - at - SESSIONS_KEY / 2.0, cy0 + at - SESSIONS_KEY / 2.0, SESSIONS_KEY, t, cx));
+            dock = dock.child(self.render_mic_key(cx0 - at - rim / 2.0, cy0 + at - rim / 2.0, rim, t, cx));
         }
         // The artifacts key on the upper right, under the conversations' key's conditions (artifacts.rs).
         if openness < 0.05 && (self.desk.dock_hover || self.artifacts.open) {
-            let (left, top) = crate::artifacts::rim_key_at(orb_x + well / 2.0, h / 2.0, well, SESSIONS_KEY);
-            dock = dock.child(self.render_artifacts_key(left, top, SESSIONS_KEY, cx));
+            let (left, top) = crate::artifacts::rim_key_at(orb_x + well / 2.0, h / 2.0, well, rim);
+            dock = dock.child(self.render_artifacts_key(left, top, rim, cx));
         }
         // The input only once the width has travelled 70% (it takes the keyboard when drawn).
         self.desk.input_shown = self.desk.typing && openness >= 0.7;
@@ -948,7 +968,7 @@ impl Shell {
     pub(crate) fn dock_wake(&self) -> Option<Instant> {
         let now = Instant::now();
         let whisper = self.island.whisper.as_ref().map(|w| w.since + island::WHISPER_TTL);
-        [self.caption.as_ref().and_then(|c| c.until), self.desk.listening_until, self.tool_until, whisper, self.toast_wake(), self.island.osd.until(), self.activity_wake(), self.desk.orb.next_frame(), self.companion_wake(), self.plan_wake(), self.desk.dock_pointer.wake()]
+        [self.caption.as_ref().and_then(|c| c.until), self.desk.listening_until, self.tool_until, whisper, self.toast_wake(), self.island.osd.until(), self.activity_wake(), self.desk.orb.next_frame(), self.companion_wake(), self.plan_wake(), self.desk.dock_pointer.wake(), self.desk.dock_resize.wake()]
             .into_iter()
             .flatten()
             .filter(|t| *t > now)

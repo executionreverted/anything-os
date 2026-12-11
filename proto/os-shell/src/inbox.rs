@@ -42,7 +42,10 @@ impl Shell {
         let _ = file.unlock();
         let mut ran = false;
         for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-            log::info!("[inbox] {line}");
+            // Every Alt press and release comes through here (`/dock alt`): not worth a log line each.
+            if !line.starts_with("/dock alt ") {
+                log::info!("[inbox] {line}");
+            }
             self.command_or_prompt(line.to_string());
             ran = true;
         }
@@ -103,6 +106,10 @@ impl Shell {
             // "/switch next|prev|commit|cancel|release": the window switcher (Alt+Tab).
             _ if text.starts_with("/switch ") => self.switch(text["/switch ".len()..].trim()),
             // "/drag start|end": a window drag (Super+drag); dropped on a workspace tab it moves there.
+            // "/dock alt down|up": Alt went down or up anywhere (binds.lua's key event): while it is
+            // held over the closed dock, its resize handles show (dockscale.rs).
+            "/dock alt down" => self.dock_alt(true),
+            "/dock alt up" => self.dock_alt(false),
             "/drag start" => self.bar_drag = Some(true),
             "/drag end" => self.bar_drag = Some(false),
             // "/keys": opens or closes the keyboard shortcuts (Super+/, Super+K).

@@ -800,7 +800,7 @@ mod tests {
     const BLUE: [f32; 3] = [0.36, 0.51, 1.0];
 
     fn look(tier: LookTier, reduce_motion: bool, turbo: bool) -> Look {
-        Look { tier, reduce_motion, backdrop: Backdrop::Gpu, window_opacity: 80, panel_opacity: 100, theme: Theme::Paper, turbo }
+        Look { tier, reduce_motion, backdrop: Backdrop::Gpu, window_opacity: 80, panel_opacity: 100, dock_scale: 100, theme: Theme::Paper, turbo }
     }
 
     fn ms(n: u64) -> Duration {

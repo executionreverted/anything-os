@@ -87,9 +87,10 @@ fn shoot(cx: &mut HeadlessAppContext, out: &Path, name: &str, (w, h): (f32, f32)
     for _ in 0..3 {
         frame(cx, handle)?;
     }
-    // Under layer-shell the dock's surface is DOCK_H tall: anything above its top is cut there.
+    // Under layer-shell the dock's surface is DOCK_H tall at the dock's default size (dockscale.rs
+    // `surface_h` at others): anything above its top is cut there.
     let top = cx.update(|cx| window.read_with(cx, |s, _| s.desk.hit.iter().map(|r| r.1).fold(f32::MAX, f32::min)))?;
-    let limit = h - crate::surfaces::DOCK_H;
+    let limit = h - crate::dockscale::surface_h(crate::dockscale::shown());
     if top < limit {
         eprintln!("CLIP {name}-{}: the Island's top at {top:.0} is above the dock surface's top {limit:.0}", w as u32);
     }
@@ -112,6 +113,10 @@ fn base(s: &mut Shell, cx: &mut Context<Shell>) {
     s.messages.clear();
     s.caption = None;
     s.ws.active.id = Some(1);
+    // The dock at its default size unless the scene sets another (dockscale.rs).
+    if os_ui::look::look().dock_scale != os_ui::look::DOCK_SCALE_DEFAULT {
+        crate::dockscale::save(os_ui::look::DOCK_SCALE_DEFAULT);
+    }
     let hub = s.bar.clone().map(|b| b.read(cx).hub.clone());
     if let Some(hub) = hub {
         hub.update(|st| {
@@ -202,10 +207,105 @@ fn plan(s: &mut Shell, done: usize) {
     s.island.plan.on_update(&json!({ "sessionUpdate": "tool_call", "toolCallId": "t2", "kind": "execute", "title": "mv receipts", "status": "in_progress", "rawInput": { "command": "mv ~/Downloads/receipt-*.png ~/Pictures/receipts/" } }), now);
 }
 
+/// The dock at `pct` percent (settings.json, as Settings or a handle drag leaves it).
+fn dock_scale(pct: u8) {
+    crate::dockscale::save(pct);
+}
+
+/// Alt held with the pointer on the dock: the resize handles show.
+fn dock_handles(s: &mut Shell) {
+    let now = Instant::now();
+    s.desk.dock_pointer.set(true, now);
+    s.dock_alt(true);
+}
+
 fn scenes() -> Vec<(&'static str, u64, Setup)> {
     use crate::notifyd::Urgency;
     use crate::topbar::Module;
     vec![
+        ("dock-scale-75", 0, Box::new(|_, _, _| dock_scale(75))),
+        ("dock-scale-150", 0, Box::new(|_, _, _| dock_scale(150))),
+        ("dock-handles-100", 0, Box::new(|s, _, _| dock_handles(s))),
+        (
+            "dock-handles-150",
+            0,
+            Box::new(|s, _, _| {
+                dock_scale(150);
+                dock_handles(s);
+            }),
+        ),
+        (
+            "dock-handles-drag",
+            0,
+            Box::new(|s, _, _| {
+                dock_handles(s);
+                s.desk.dock_resize.press(crate::dockscale::Side::Right, 100, (0.0, 0.0));
+                s.desk.dock_resize.moved(80.0, -40.0, crate::dock::key_slots(), 150);
+            }),
+        ),
+        (
+            "dock-scale-150-conversation",
+            0,
+            Box::new(|s, _, _| {
+                dock_scale(150);
+                s.open_input();
+                s.messages.push((Role::User, "Tidy my downloads and file the receipts".into()));
+                s.messages.push((Role::Agent, LONG.into()));
+            }),
+        ),
+        (
+            "dock-scale-150-picker",
+            300,
+            Box::new(|s, w, cx| {
+                dock_scale(150);
+                s.open_input();
+                s.input.update(cx, |i, cx| i.set_text("summarize @", w, cx));
+            }),
+        ),
+        (
+            "dock-scale-150-plan",
+            0,
+            Box::new(|s, _, _| {
+                dock_scale(150);
+                plan(s, 2);
+            }),
+        ),
+        (
+            "dock-scale-150-launcher",
+            0,
+            Box::new(|s, _, _| {
+                dock_scale(150);
+                s.open_launcher(crate::launcher::Mode::Apps);
+            }),
+        ),
+        (
+            "dock-scale-150-settings",
+            0,
+            Box::new(|s, _, _| {
+                dock_scale(150);
+                s.settings_open = true;
+            }),
+        ),
+        (
+            "dock-scale-150-queue",
+            0,
+            Box::new(|s, _, _| {
+                dock_scale(150);
+                ask(s, "Run rm -rf ~/.cache/yay/old-builds", "execute", None);
+                notice(s, 7, "Firefox", "Download finished", "report-2026-q4-final.pdf (2.4 MB)", Urgency::Normal);
+                s.toggle_queue();
+            }),
+        ),
+        (
+            "dock-scale-75-conversation",
+            0,
+            Box::new(|s, _, _| {
+                dock_scale(75);
+                s.open_input();
+                s.messages.push((Role::User, "Tidy my downloads and file the receipts".into()));
+                s.messages.push((Role::Agent, LONG.into()));
+            }),
+        ),
         ("desktop", 0, Box::new(|_, _, _| {})),
         ("dock-input", 0, Box::new(|s, _, _| s.open_input())),
         (

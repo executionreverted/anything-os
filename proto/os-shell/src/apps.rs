@@ -335,9 +335,12 @@ pub fn spawn(cmd: &str) {
 /// A dock key's glyph: the 7x7 rows in one canvas, 3 px dots on a 5 px pitch (whole pixels, like the
 /// bar's glyphs, so every dot covers the same pixels).
 pub(crate) fn icon(rows: crate::bar::ui::Rows, on: gpui::Rgba) -> impl IntoElement {
+    icon_at(rows, on, 3.0, 5.0)
+}
+
+/// A glyph with `dot` px dots on a `step` px pitch (the dock's keys at its scale, dockscale.rs).
+pub(crate) fn icon_at(rows: crate::bar::ui::Rows, on: gpui::Rgba, dot: f32, step: f32) -> impl IntoElement {
     use gpui::{canvas, fill, point, size, Bounds};
-    const DOT: f32 = 3.0;
-    const STEP: f32 = 5.0;
     canvas(
         |_, _, _| {},
         move |b: Bounds<gpui::Pixels>, _, window, _| {
@@ -347,36 +350,33 @@ pub(crate) fn icon(rows: crate::bar::ui::Rows, on: gpui::Rgba) -> impl IntoEleme
             for (r, row) in rows.iter().enumerate() {
                 for c in 0..7 {
                     if row & (1u8 << (6 - c)) != 0 {
-                        let o = point(x0 + px(c as f32 * STEP), y0 + px(r as f32 * STEP));
-                        window.paint_quad(fill(Bounds::new(o, size(px(DOT), px(DOT))), on).corner_radii(px(DOT / 2.0)));
+                        let o = point(x0 + px(c as f32 * step), y0 + px(r as f32 * step));
+                        window.paint_quad(fill(Bounds::new(o, size(px(dot), px(dot))), on).corner_radii(px(dot / 2.0)));
                     }
                 }
             }
         },
     )
     .flex_none()
-    .size(px(ICON_SIDE))
+    .size(px(dot + 6.0 * step))
 }
-
-/// The side of a dock key's glyph.
-pub(crate) const ICON_SIDE: f32 = 3.0 + 6.0 * 5.0;
-
-/// Key geometry: a 52px face standing on a 3px plinth (pressing moves the face 2px down).
-pub const KEY: f32 = 52.0;
-pub const PLINTH: f32 = 3.0;
 
 impl Shell {
     /// A hardware key: face on a dark plinth, white LEDs at the top-right while the app has windows (two
     /// for two or more), and a tiny legend under the key that shows only while the dock is hovered.
     /// The catalog key shows instead how many windows wait on the hidden window shelf.
-    pub(crate) fn render_app_key(&self, app: &'static App, cx: &mut Context<Self>) -> AnyElement {
+    /// Key geometry follows the dock's scale (`d`, dockscale.rs): at 1.0 a 52 px face standing on a 3 px
+    /// plinth (pressing moves the face 2 px down).
+    pub(crate) fn render_app_key(&self, app: &'static App, d: &crate::dockscale::Dims, cx: &mut Context<Self>) -> AnyElement {
+        let (key, plinth, key_r) = (d.key, d.plinth, d.key_r);
         let windows = self.running.windows_of(app.class).len();
         let shelved = if app.id == "catalog" && !self.shelf_visible() { self.running.shelf().len() } else { 0 };
-        let led = |right: f32| div().absolute().top(px(6.0)).right(px(right)).size(px(4.0)).rounded_full().bg(style::text());
+        let (led_size, led_at) = (d.led, d.led_at);
+        let led = |right: f32| div().absolute().top(px(led_at)).right(px(right)).size(px(led_size)).rounded_full().bg(style::text());
         let face = div()
             .relative()
-            .size(px(KEY))
-            .rounded(px(12.0))
+            .size(px(key))
+            .rounded(px(key_r))
             .bg(style::key())
             .border_1()
             .border_color(style::edge())
@@ -387,10 +387,10 @@ impl Shell {
             // The catalog key stays lit while the launcher it opened is up.
             .when(app.id == "catalog" && self.island.launcher.open, |d| d.bg(style::key_hover()))
             // Lit top edge, like the tiles.
-            .child(div().absolute().top_0().left(px(12.0)).right(px(12.0)).h(px(1.0)).bg(style::bevel()))
-            .child(icon(app.rows(), style::text()))
-            .when(windows > 0, |d| d.child(led(6.0)))
-            .when(windows > 1, |d| d.child(led(13.0)))
+            .child(div().absolute().top_0().left(px(key_r)).right(px(key_r)).h(px(1.0)).bg(style::bevel()))
+            .child(icon_at(app.rows(), style::text(), d.dot, d.pitch))
+            .when(windows > 0, |d| d.child(led(led_at)))
+            .when(windows > 1, |d| d.child(led(led_at + led_size + 3.0)))
             .when(shelved > 0, |d| {
                 d.child(
                     div()
@@ -407,18 +407,18 @@ impl Shell {
             .id(app.id)
             .relative()
             .flex_none()
-            .w(px(KEY))
-            .rounded(px(12.0))
+            .w(px(key))
+            .rounded(px(key_r))
             .bg(style::cap())
-            .pb(px(PLINTH))
+            .pb(px(plinth))
             .cursor_pointer()
             // TE key travel: the face sinks 2px into its plinth while pressed (instant, no tween).
-            .active(|s| s.pt(px(2.0)).pb(px(PLINTH - 2.0)))
+            .active(move |s| s.pt(px(2.0)).pb(px(plinth - 2.0)))
             .child(face)
             .child(
                 div()
                     .absolute()
-                    .top(px(KEY + PLINTH + 4.0))
+                    .top(px(key + plinth + 4.0))
                     .left(px(-8.0))
                     .right(px(-8.0))
                     .flex()

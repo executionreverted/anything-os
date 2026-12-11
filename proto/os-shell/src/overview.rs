@@ -33,7 +33,7 @@
 //! `hyprctl dispatch` with the Lua `hl.dsp` API, off the UI thread.
 use crate::apps::APPS;
 use crate::bar::ui::{dim, glyph, Rows, DIGITS};
-use crate::desktop::{pixels, BOTTOM_RESERVE, COLS, GAP as GAP_DESK, ROW_H, TOP as DESK_TOP};
+use crate::desktop::{pixels, COLS, GAP as GAP_DESK, ROW_H, TOP as DESK_TOP};
 use crate::i18n::{self, Sentence};
 use crate::workspaces::visible;
 use crate::{style, Shell};
@@ -282,7 +282,7 @@ pub(crate) fn tile_blocks(sizes: &[(u32, u32)], screen: (f32, f32)) -> Vec<Rect>
 /// The desktop's tile grid on a `screen`-sized monitor (desktop.rs).
 fn desktop_area(screen: (f32, f32)) -> Rect {
     let w = (screen.0 - 96.0).min(1320.0).max(600.0);
-    ((screen.0 - w) / 2.0, DESK_TOP, w, screen.1 - BOTTOM_RESERVE - DESK_TOP)
+    ((screen.0 - w) / 2.0, DESK_TOP, w, screen.1 - crate::desktop::bottom_reserve() - DESK_TOP)
 }
 
 /// A workspace's dot glyph (the tabs' logo in the dot-matrix set, bar/wstabs.rs); None: its number.

@@ -1083,7 +1083,7 @@ impl Shell {
 
 /// The bar's top edge: above the dock's band.
 fn bar_top(b: Rect) -> f32 {
-    b.h - crate::surfaces::DOCK_ZONE - BAR_LIFT - BAR_H
+    b.h - crate::dockscale::zone_now() - BAR_LIFT - BAR_H
 }
 
 fn point(p: gpui::Point<gpui::Pixels>) -> (f32, f32) {

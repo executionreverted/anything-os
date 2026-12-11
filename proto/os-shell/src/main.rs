@@ -51,6 +51,7 @@ mod deskmotion;
 mod desktop;
 mod dictation;
 mod dock;
+mod dockscale;
 mod emoji;
 mod escape;
 mod expanded;

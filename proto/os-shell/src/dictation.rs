@@ -440,8 +440,8 @@ impl Shell {
                 let pulse = if still { 1.0 } else { 0.6 + 0.4 * (0.5 + 0.5 * (t * std::f32::consts::TAU / PULSE).cos()) };
                 div().size(px(7.0)).rounded(px(1.5)).bg(style::red()).opacity(pulse).into_any_element()
             }
-            Phase::Transcribing => icon(Icon::Loader, 11.0, style::muted()).into_any_element(),
-            Phase::Idle => icon(Icon::Mic, 11.0, if matches!(choice, Choice::Setup(_)) { style::faint() } else { style::text() }).into_any_element(),
+            Phase::Transcribing => icon(Icon::Loader, (size * 0.55).round(), style::muted()).into_any_element(),
+            Phase::Idle => icon(Icon::Mic, (size * 0.55).round(), if matches!(choice, Choice::Setup(_)) { style::faint() } else { style::text() }).into_any_element(),
         };
         div()
             .id("orb-mic")

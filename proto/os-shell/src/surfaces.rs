@@ -325,6 +325,23 @@ impl Shell {
         self.dock_busy() | menu | self.desk.orb.animating(dt) | self.island.animating(dt) | self.cues_animating(Part::Dock)
     }
 
+    /// The dock surface takes the dock's size once it settles (not during a handle drag, which grows the
+    /// dock inside the surface it has): the exclusive zone windows tile above, and the surface's height.
+    fn apply_dock_scale(&mut self, window: &mut Window) {
+        if self.dock_window.is_none() || self.desk.dock_resize.drag.is_some() {
+            return;
+        }
+        let scale = crate::dockscale::shown();
+        if self.desk.dock_applied == Some(scale) {
+            return;
+        }
+        self.desk.dock_applied = Some(scale);
+        log::info!("[dock] scale {scale}%: band {} px, surface {} px", crate::dockscale::zone(scale), crate::dockscale::surface_h(scale));
+        window.set_exclusive_zone(px(crate::dockscale::zone(scale)));
+        let width = window.viewport_size().width;
+        window.resize(size(width, px(crate::dockscale::surface_h(scale))));
+    }
+
     fn render_root(&mut self, part: Part, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let focus = if part == Part::Dock { self.dock_focus.clone() } else { self.focus.clone() };
         // The surface that draws the input moves the keyboard to it once it is drawn (keys sent to an
@@ -352,6 +369,7 @@ impl Shell {
             self.sync_escape(cx);
         }
         if part == Part::Dock {
+            self.apply_dock_scale(window);
             // Only the visible dock parts (and the composer's text menu) take pointer input; the rest clicks
             // through. Sent only when it changed: each send commits the surface (dock.rs `region_changed`).
             let mut rects = self.desk.hit.clone();
@@ -379,6 +397,17 @@ impl Shell {
             .font_family(style::sans())
             .text_color(style::text())
             .children(layers);
+        // Alt on the surface that draws the dock while it has the keyboard (the single dev window's only
+        // source; under Hyprland binds.lua reports it from anywhere): the dock's resize handles.
+        if part != Part::Desktop {
+            root = root.on_modifiers_changed(cx.listener(|this, e: &gpui::ModifiersChangedEvent, _w, cx| {
+                let held = this.desk.dock_resize.held(Instant::now());
+                if held != e.modifiers.alt {
+                    this.dock_alt(e.modifiers.alt);
+                    cx.notify();
+                }
+            }));
+        }
         // Any press on the desktop or dock surface closes the top bar's dropdown (in the single window
         // the bar is part of this view and closes itself).
         if part != Part::All {
@@ -403,7 +432,7 @@ impl Shell {
         if part != Part::Desktop {
             let shell = cx.entity().downgrade();
             // The dock surface is anchored to the screen's bottom edge: its y plus this is the desktop's.
-            let dy = if part == Part::Dock { self.desk.view_h - DOCK_H } else { 0.0 };
+            let dy = if part == Part::Dock { self.desk.view_h - pixels(window.viewport_size().height) } else { 0.0 };
             root = root.child(
                 gpui::canvas(
                     |_, _, _| {},
@@ -522,12 +551,10 @@ impl Shell {
     }
 }
 
-/// The band the dock reserves at the bottom of the screen.
-pub(crate) const DOCK_ZONE: f32 = 112.0;
-
-/// Opens the shell's windows: layer-shell surfaces when available, otherwise one normal window.
-/// The dock layer surface's height: everything the Island grows into above the dock must fit in it.
-pub(crate) const DOCK_H: f32 = 760.0;
+/// The dock layer surface's height at the dock's default size: everything the Island grows into above
+/// the dock must fit in it. It grows and shrinks with the dock's band (dockscale.rs `surface_h`), so the
+/// room above the dock is this less the band (112 px at the default size) at every dock scale.
+pub(crate) const DOCK_H: f32 = crate::dockscale::SURFACE_DEFAULT;
 
 pub(crate) fn open_windows(cx: &mut App, shell: Entity<Shell>) {
     input::bind_keys(cx);
@@ -597,13 +624,16 @@ fn open_layer_windows(cx: &mut App, shell: Entity<Shell>) -> bool {
         return false;
     };
 
+    // The dock opens at the size settings.json gives it (dockscale.rs): its band and its height.
+    let scale = crate::dockscale::effective(os_ui::look::look().dock_scale, f32::from(screen.height));
+    crate::dockscale::set_shown(scale);
     let dock = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(0.0), px(0.0)), size(screen.width, px(DOCK_H))))),
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(0.0), px(0.0)), size(screen.width, px(crate::dockscale::surface_h(scale)))))),
         kind: WindowKind::LayerShell(LayerShellOptions {
             namespace: "os-dock".into(),
             layer: Layer::Top,
             anchor: Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
-            exclusive_zone: Some(px(DOCK_ZONE)),
+            exclusive_zone: Some(px(crate::dockscale::zone(scale))),
             keyboard_interactivity: KeyboardInteractivity::OnDemand,
             ..Default::default()
         }),
@@ -617,6 +647,7 @@ fn open_layer_windows(cx: &mut App, shell: Entity<Shell>) -> bool {
             shell.dock_window = Some(handle);
             // A new surface has no region yet: the first frame sends it.
             shell.desk.dock_region = None;
+            shell.desk.dock_applied = Some(scale);
             shell.input_window = Some(handle);
         });
         cx.new(|_| DockView { shell: s, wake: None, last_frame: Instant::now() })

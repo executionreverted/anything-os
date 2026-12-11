@@ -442,6 +442,12 @@ case "${1:-}" in
       start|end) send "/drag $2" ;;
       *) echo "usage: os-ctl drag start|end"; exit 1 ;;
     esac ;;
+  # Alt's press and release (binds.lua's key event): held over the dock, it shows the resize handles.
+  dock)
+    case "${2:-} ${3:-}" in
+      "alt down"|"alt up") send "/dock alt $3" ;;
+      *) echo "usage: os-ctl dock alt down|up"; exit 1 ;;
+    esac ;;
   # ---- portable tiles: import asks first in the Island (what the tile reads and does); export writes ~/Documents/Tiles ----
   tile)
     case "${2:-}" in
@@ -517,5 +523,5 @@ case "${1:-}" in
        + (if ($actions | length) > 0 then {actions: $actions} else {} end)') || exit 1
     send "/activity $json" ;;
   # ---- end desktop essentials ----
-  *) echo "usage: os-ctl prompt|launcher [clipboard|emoji]|shot region|full|window|ask|rec [start --geo G|pause|resume|stop]|clip watch|store|clear|settings|new|heartbeat|connect|say <message>|sound <preview or cue>|minimize|restore <class>|volume up|down|mute|mic mute|brightness up|down|media play|next|prev|power [lock|suspend|logout|reboot|poweroff]|keys|tiles|onboarding|sessions|overview [list|go 1-9|key K|close]|timeline|scrub back|forward|restore|cancel|switch next|prev|commit|cancel|release|drag start|end|rules idle|resume|run <id>|tile import <file>|export <id>|activity start|update|end <id> [options]|expand|away idle|resume|lock|unlock|show|summarise"; exit 1 ;;
+  *) echo "usage: os-ctl prompt|launcher [clipboard|emoji]|shot region|full|window|ask|rec [start --geo G|pause|resume|stop]|clip watch|store|clear|settings|new|heartbeat|connect|say <message>|sound <preview or cue>|minimize|restore <class>|volume up|down|mute|mic mute|brightness up|down|media play|next|prev|power [lock|suspend|logout|reboot|poweroff]|keys|tiles|onboarding|sessions|overview [list|go 1-9|key K|close]|timeline|scrub back|forward|restore|cancel|switch next|prev|commit|cancel|release|drag start|end|dock alt down|up|rules idle|resume|run <id>|tile import <file>|export <id>|activity start|update|end <id> [options]|expand|away idle|resume|lock|unlock|show|summarise"; exit 1 ;;
 esac

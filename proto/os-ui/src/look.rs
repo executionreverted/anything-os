@@ -20,6 +20,8 @@
 //! `~/.config/os/theme.toml` (written by `os-theme set`); it scales every surface material (style.rs).
 //! Panel opacity is settings.json `"panel_opacity"` (0.5 to 1.0, default 1.0, Settings › Appearance): it
 //! thins the fills of the shell's panels only (style.rs `translucent`), never their text or edges.
+//! Dock scale is settings.json `"dock_scale"` (0.75 to 1.5 in steps of 0.05, default 1.0, Settings ›
+//! Appearance or the dock's own resize handles): the size of the shell's dock (os-shell dockscale.rs).
 //! `look()` is cached; call `refresh()` from an idle tick or a render (it re-reads only when settings.json,
 //! gfx-tier or a theme file changed) and `invalidate()` when the backdrop says hello.
 use crate::perf::Performance;
@@ -57,6 +59,8 @@ pub struct Look {
     pub window_opacity: u8,
     /// How opaque the shell's panels are, in percent (`PANEL_OPACITY` bounds it; 100 by default).
     pub panel_opacity: u8,
+    /// The dock's size in percent (`DOCK_SCALE` bounds it, `DOCK_SCALE_STEP` steps it; 100 by default).
+    pub dock_scale: u8,
     /// The theme's family (a theme of the user's own reports the built-in it extends).
     pub theme: Theme,
     /// Turbo performance mode (perf.rs): implies Lean and reduce motion; surfaces drop their remaining
@@ -78,6 +82,31 @@ pub const PANEL_OPACITY_KEY: &str = "panel_opacity";
 pub fn panel_opacity_of(v: &serde_json::Value) -> Option<u8> {
     let share = v.as_f64().filter(|s| s.is_finite())?;
     Some((share * 100.0).round().clamp(f64::from(PANEL_OPACITY.0), f64::from(PANEL_OPACITY.1)) as u8)
+}
+
+/// settings.json `dock_scale` bounds, in percent (the file holds 0.75 to 1.5), its step and its default.
+pub const DOCK_SCALE: (u8, u8) = (75, 150);
+pub const DOCK_SCALE_STEP: u8 = 5;
+pub const DOCK_SCALE_DEFAULT: u8 = 100;
+/// The settings.json key of the dock scale.
+pub const DOCK_SCALE_KEY: &str = "dock_scale";
+
+/// A dock scale in percent on its steps and inside its bounds.
+pub fn dock_scale_snap(pct: f64) -> u8 {
+    let step = f64::from(DOCK_SCALE_STEP);
+    ((pct / step).round() * step).clamp(f64::from(DOCK_SCALE.0), f64::from(DOCK_SCALE.1)) as u8
+}
+
+/// A settings.json `dock_scale` value (a factor, 0.75 to 1.5) in percent, on its steps and held in
+/// bounds. None for a value that is not a number.
+pub fn dock_scale_of(v: &serde_json::Value) -> Option<u8> {
+    let factor = v.as_f64().filter(|s| s.is_finite())?;
+    Some(dock_scale_snap(factor * 100.0))
+}
+
+/// The settings.json value of a dock scale in percent: a factor, 0.75 to 1.5.
+pub fn dock_scale_factor(pct: u8) -> f64 {
+    f64::from(dock_scale_snap(f64::from(pct))) / 100.0
 }
 
 /// Modification times of the files the look depends on: settings.json, gfx-tier, os-theme's shipped file,
@@ -360,7 +389,8 @@ fn resolve(i: &Inputs) -> Look {
         .find_map(|t| theme_int(t.as_deref()?, "window_opacity"))
         .map_or(WINDOW_OPACITY_DEFAULT, |v| v.clamp(WINDOW_OPACITY.0 as i64, WINDOW_OPACITY.1 as i64) as u8);
     let panel_opacity = setting(PANEL_OPACITY_KEY).and_then(panel_opacity_of).unwrap_or(PANEL_OPACITY_DEFAULT);
-    Look { tier, reduce_motion, backdrop, window_opacity, panel_opacity, theme, turbo }
+    let dock_scale = setting(DOCK_SCALE_KEY).and_then(dock_scale_of).unwrap_or(DOCK_SCALE_DEFAULT);
+    Look { tier, reduce_motion, backdrop, window_opacity, panel_opacity, dock_scale, theme, turbo }
 }
 
 #[cfg(test)]
@@ -434,7 +464,7 @@ mod tests {
             ("still", Tier::Lean, Backdrop::Still),
         ] {
             let i = Inputs { gfx_tier: Some(file.into()), render_node: true, ..Default::default() };
-            assert_eq!(resolve(&i), Look { tier, reduce_motion: false, backdrop, window_opacity: WINDOW_OPACITY_DEFAULT, panel_opacity: PANEL_OPACITY_DEFAULT, theme: Theme::Paper, turbo: false }, "{file}");
+            assert_eq!(resolve(&i), Look { tier, reduce_motion: false, backdrop, window_opacity: WINDOW_OPACITY_DEFAULT, panel_opacity: PANEL_OPACITY_DEFAULT, dock_scale: DOCK_SCALE_DEFAULT, theme: Theme::Paper, turbo: false }, "{file}");
         }
     }
 
@@ -457,8 +487,27 @@ mod tests {
         };
         assert_eq!(
             resolve(&i),
-            Look { tier: Tier::Lean, reduce_motion: false, backdrop: Backdrop::Absent, window_opacity: WINDOW_OPACITY_DEFAULT, panel_opacity: PANEL_OPACITY_DEFAULT, theme: Theme::Paper, turbo: false }
+            Look { tier: Tier::Lean, reduce_motion: false, backdrop: Backdrop::Absent, window_opacity: WINDOW_OPACITY_DEFAULT, panel_opacity: PANEL_OPACITY_DEFAULT, dock_scale: DOCK_SCALE_DEFAULT, theme: Theme::Paper, turbo: false }
         );
+    }
+
+    #[test]
+    fn dock_scale_comes_from_settings_on_its_steps() {
+        let of = |v: serde_json::Value| resolve(&Inputs { settings: Some(json!({ DOCK_SCALE_KEY: v })), ..Default::default() }).dock_scale;
+        assert_eq!(resolve(&Inputs::default()).dock_scale, 100);
+        assert_eq!(of(json!(1.0)), 100);
+        assert_eq!(of(json!(0.75)), 75);
+        assert_eq!(of(json!(1.5)), 150);
+        assert_eq!(of(json!(1.25)), 125);
+        // Between steps it takes the nearest; out of range is held to it; not a number is the default.
+        assert_eq!(of(json!(1.12)), 110);
+        assert_eq!(of(json!(1.13)), 115);
+        assert_eq!(of(json!(0.2)), 75);
+        assert_eq!(of(json!(9)), 150);
+        assert_eq!(of(json!("big")), 100);
+        for pct in (DOCK_SCALE.0..=DOCK_SCALE.1).step_by(DOCK_SCALE_STEP as usize) {
+            assert_eq!(dock_scale_of(&json!(dock_scale_factor(pct))), Some(pct), "{pct} round-trips");
+        }
     }
 
     #[test]

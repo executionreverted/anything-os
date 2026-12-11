@@ -560,7 +560,7 @@ impl Shell {
         let x = m.x.min(vw - MENU_W - 8.0).max(8.0);
         // Open downwards when there is room, otherwise upwards; always between the bar's strip and the
         // dock's band, whose surfaces lie above the desktop's (surfaces.rs "Stacking").
-        let (ceil, floor) = (crate::topbar::BAR_H + 8.0, vh - crate::surfaces::DOCK_ZONE - 8.0);
+        let (ceil, floor) = (crate::topbar::BAR_H + 8.0, vh - crate::dockscale::zone_now() - 8.0);
         let down = m.y + h < floor;
         let y = if down { m.y.max(ceil) } else { (m.y - h).clamp(ceil, (floor - h).max(ceil)) };
         let target = Bounds::new(point(px(x), px(y)), size(px(MENU_W), px(h)));

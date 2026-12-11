@@ -17,6 +17,7 @@
 //! sunset, the gradient's inks) and "backdrop_tone" (auto | light | dark: white or black ground; auto
 //! follows the theme).
 //! "panel_opacity" (0.5..1.0, how opaque the shell's panels are; os-ui look.rs reads it).
+//! "dock_scale" (0.75..1.5 in steps of 0.05, the dock's size; os-ui look.rs reads it, the shell follows it live).
 //! The top bar's optional modules (os-shell bar/more.rs): "bar_bluetooth", "bar_layout", "bar_privacy",
 //! "bar_updates", "bar_meter", "bar_clipboard", "bar_capture" (os_ui::barmods).
 //! Power: "battery_60hz" (the built-in panel at 60 Hz on battery, os-shell poweractions.rs; off when absent).
@@ -87,6 +88,8 @@ pub struct Prefs {
     pub backdrop_tone: String,
     /// The shell's panel opacity in percent (settings.json holds it as a share).
     pub panel_opacity: u8,
+    /// The dock's size in percent (settings.json holds it as a factor).
+    pub dock_scale: u8,
     /// The top bar's optional modules.
     pub bar: os_ui::barmods::BarPrefs,
     pub battery_60hz: bool,
@@ -145,6 +148,7 @@ pub fn from_value(v: &Value) -> Prefs {
         backdrop_palette: pick("backdrop_palette", &BACKDROP_PALETTES, "theme"),
         backdrop_tone: pick("backdrop_tone", &BACKDROP_TONES, "auto"),
         panel_opacity: os_ui::look::panel_opacity_of(&v[os_ui::look::PANEL_OPACITY_KEY]).unwrap_or(os_ui::look::PANEL_OPACITY_DEFAULT),
+        dock_scale: os_ui::look::dock_scale_of(&v[os_ui::look::DOCK_SCALE_KEY]).unwrap_or(os_ui::look::DOCK_SCALE_DEFAULT),
         bar: os_ui::barmods::BarPrefs::from_value(v),
         battery_60hz: v["battery_60hz"].as_bool().unwrap_or(false),
     }
@@ -224,6 +228,17 @@ mod tests {
     }
 
     /// The panel opacity Settings writes (a share) is the one os-ui reads back, held in its bounds.
+    #[test]
+    fn dock_scale_round_trip() {
+        use os_ui::look::{dock_scale_factor, DOCK_SCALE, DOCK_SCALE_KEY, DOCK_SCALE_STEP};
+        assert_eq!(from_value(&json!({})).dock_scale, 100, "the default size");
+        for pct in (DOCK_SCALE.0..=DOCK_SCALE.1).step_by(DOCK_SCALE_STEP as usize) {
+            assert_eq!(from_value(&json!({ DOCK_SCALE_KEY: dock_scale_factor(pct) })).dock_scale, pct);
+        }
+        assert_eq!(from_value(&json!({ DOCK_SCALE_KEY: 3 })).dock_scale, 150);
+        assert_eq!(from_value(&json!({ DOCK_SCALE_KEY: "huge" })).dock_scale, 100);
+    }
+
     #[test]
     fn panel_opacity_round_trip() {
         use os_ui::look::{panel_opacity_of, PANEL_OPACITY, PANEL_OPACITY_KEY};

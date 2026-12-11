@@ -3,7 +3,8 @@
 //! perf.rs), the look tier, reduce motion and the shell's transition effects, the dock's companion and its speech bubble (settings.json,
 //! read by every GPUI surface), and the theme's sizes, shape and window opacity through os-theme
 //! (applies to Hyprland, GTK/Qt apps, fuzzel, the lock screen, and every GPUI window at its next frame),
-//! and the shell's panel opacity (settings.json `panel_opacity`, os-ui look.rs: fills only).
+//! and the shell's panel opacity (settings.json `panel_opacity`, os-ui look.rs: fills only), and the
+//! dock's size (settings.json `dock_scale`, os-shell dockscale.rs).
 use super::{opts, Body, Ctl, Val};
 use crate::{i18n, prefs, sys, theme, ui, Load, Settings};
 use gpui::{div, prelude::*, px, rgb, ClickEvent, Context, FontWeight, SharedString};
@@ -51,6 +52,7 @@ impl Settings {
         self.rows(b, None, &["theme_new", "theme_folder"], cx);
         self.rows(b, Some(i18n::t("grp_effects")), &["performance", "look", "reduce_motion", "transition_fx"], cx);
         self.rows(b, Some(i18n::t("grp_backdrop")), &["backdrop_mode", "backdrop_tone", "backdrop_motion", "backdrop_palette"], cx);
+        self.rows(b, Some(i18n::t("grp_dock")), &["dock_scale"], cx);
         self.rows(b, Some(i18n::t("grp_companion")), &["companion", "companion_bubble"], cx);
         self.rows(b, Some(i18n::t("grp_bar")), &["bar_bluetooth", "bar_layout", "bar_privacy", "bar_updates", "bar_meter", "bar_clipboard", "bar_capture"], cx);
         self.rows(b, Some(i18n::t("grp_text")), &["font_size", "font_mono_size", "cursor_size"], cx);
@@ -114,6 +116,11 @@ impl Settings {
                 let v = self.prefs.panel_opacity;
                 let (min, max) = os_ui::look::PANEL_OPACITY;
                 Ctl::Level { v: v as f64, min: min as f64, max: max as f64, step: 5.0, text: format!("{v} %") }
+            }
+            "dock_scale" => {
+                let v = self.prefs.dock_scale;
+                let (min, max) = os_ui::look::DOCK_SCALE;
+                Ctl::Level { v: v as f64, min: min as f64, max: max as f64, step: os_ui::look::DOCK_SCALE_STEP as f64, text: format!("{v} %") }
             }
             "theme_reset" => Ctl::Action { label: i18n::t("reset").to_string(), value: String::new(), danger: true },
             _ => {
@@ -232,6 +239,14 @@ impl Settings {
                 self.prefs.panel_opacity = pct;
                 let share = prefs::panel_share(pct);
                 self.row_work(id, None, cx, move || prefs::set(os_ui::look::PANEL_OPACITY_KEY, json!(share)), |_, _| os_ui::look::invalidate());
+            }
+            // The shell follows settings.json at its next frame (os-ui look `watch`): the dock, its band and
+            // the windows' work area.
+            ("dock_scale", Val::Num(n)) => {
+                let pct = os_ui::look::dock_scale_snap(n);
+                self.prefs.dock_scale = pct;
+                let factor = os_ui::look::dock_scale_factor(pct);
+                self.row_work(id, None, cx, move || prefs::set(os_ui::look::DOCK_SCALE_KEY, json!(factor)), |_, _| os_ui::look::invalidate());
             }
             ("theme_reset", Val::Press) => {
                 self.theme = Load::Loading;

@@ -103,6 +103,7 @@ pub const ITEMS: &[Item] = items![
     "backdrop_tone", "appearance", "l_backdrop_tone", "h_backdrop_tone", "backdrop tone light dark white black ground arka plan ton açık koyu beyaz siyah zemin";
     "backdrop_motion", "appearance", "l_backdrop_motion", "h_backdrop_motion", "backdrop animation speed movement arka plan hareket hız";
     "backdrop_palette", "appearance", "l_backdrop_palette", "h_backdrop_palette", "backdrop colours colors palette ocean rose sunset arka plan renk palet okyanus gül gün batımı";
+    "dock_scale", "appearance", "l_dock_scale", "h_dock_scale", "dock size scale bigger smaller keys dock boyut büyüt küçült tuş";
     "companion", "appearance", "l_companion", "h_companion", "mascot character agent orb nib oru dock maskot karakter ajan";
     "companion_bubble", "appearance", "l_companion_bubble", "h_companion_bubble", "speech bubble reply balloon konuşma balonu yanıt";
     "bar_bluetooth", "appearance", "l_bar_bluetooth", "h_bar_bluetooth", "top bar module bluetooth headphones üst çubuk modül kulaklık";

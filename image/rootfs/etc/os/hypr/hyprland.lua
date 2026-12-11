@@ -349,14 +349,36 @@ load_if_exists(home .. "/.config/os/input.lua")
 -- transient windows: portal pickers and prompts, polkit and keyring prompts, file dialogs that come
 -- without a parent, picture-in-picture and small utility windows.
 hl.window_rule({ name = "os-float-modal", match = { modal = true }, float = true, center = true })
--- A floating window opens inside the work area: between the top bar (56 px reserved) and the dock (112
--- px), never bigger than it (an app's own default size or a fixed size rule on a small screen), centred
--- in it rather than on the whole monitor (which put tall windows under the bar).
+-- The band the dock reserves at the bottom of the screen: 112 px at its default size, following
+-- settings.json "dock_scale" (0.75 to 1.5 in steps of 0.05) as os-shell's dockscale.rs `zone` sums it
+-- (the closed dock's height, orb 76 + 16, scaled to whole pixels, plus 20). Read at a reload; the
+-- shell sets the real exclusive zone live, and os_fit_float below reads that.
+local function dock_zone()
+    local f = io.open(home .. "/.config/os/settings.json", "r")
+    local pct = 100
+    if f then
+        local v = tonumber(f:read("a"):match('"dock_scale"%s*:%s*([%d%.]+)'))
+        f:close()
+        if v then
+            pct = math.max(75, math.min(150, math.floor(v * 100 / 5 + 0.5) * 5))
+        end
+    end
+    local function at(n)
+        return math.floor((n * pct + 50) / 100)
+    end
+    return at(76) + at(16) + 20
+end
+local DOCK_ZONE = dock_zone()
+
+-- A floating window opens inside the work area: between the top bar (56 px reserved) and the dock's band
+-- (DOCK_ZONE, 112 px at its default size), never bigger than it (an app's own default size or a fixed
+-- size rule on a small screen), centred in it rather than on the whole monitor (which put tall windows
+-- under the bar).
 hl.window_rule({
     name = "os-float-fit",
     match = { float = true },
-    max_size = { "(monitor_w-48)", "(monitor_h-184)" },
-    move = { "((monitor_w-window_w)*0.5)", "(56+(monitor_h-168-window_h)*0.5)" },
+    max_size = { "(monitor_w-48)", "(monitor_h-" .. (56 + DOCK_ZONE + 16) .. ")" },
+    move = { "((monitor_w-window_w)*0.5)", "(56+(monitor_h-" .. (56 + DOCK_ZONE) .. "-window_h)*0.5)" },
 })
 
 -- The rule above only runs while a window opens. A window that turns floating later (Hyprland floats a
@@ -380,7 +402,7 @@ local function os_work_area(m)
     local left = tonumber(r.left or r[1]) or 0
     local top = tonumber(r.top or r[2]) or 56
     local right = tonumber(r.right or r[3]) or 0
-    local bottom = tonumber(r.bottom or r[4]) or 112
+    local bottom = tonumber(r.bottom or r[4]) or DOCK_ZONE
     return mx + left, my + top, mw / scale - left - right, mh / scale - top - bottom
 end
 local function os_fit_float(w)

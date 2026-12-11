@@ -366,7 +366,7 @@ impl Shell {
             .cursor_pointer()
             .hover(|s| s.border_color(style::edge_lit()))
             .tooltip(tip(i18n::t(if unread { "art_key_unread" } else { "art_key" }).to_string()))
-            .child(icon(Icon::ScrollText, 11.0, style::text()))
+            .child(icon(Icon::ScrollText, (size * 0.55).round(), style::text()))
             .when(unread, |d| d.child(div().absolute().top(px(-1.0)).right(px(-1.0)).size(px(6.0)).rounded_full().bg(style::accent())))
             .on_mouse_down(
                 MouseButton::Left,
