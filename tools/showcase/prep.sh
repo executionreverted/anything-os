@@ -1,6 +1,7 @@
 #!/bin/bash
 # prep.sh: stages the showcase demo on the target machine and puts everything back afterwards.
-# Run it as the normal user, from a terminal inside the desktop session.
+# Run it as the normal user, from a terminal inside the desktop session, with bash (it works from a
+# read-only or noexec folder such as the USB drive: bash /mnt/drop/showcase-kit/prep.sh check).
 #
 #   prep.sh backup    saves everything stage touches into ~/.local/state/os-showcase/backup-<timestamp>/
 #   prep.sh stage     seeds the demo data (refuses to run without a backup that is not staged yet)
@@ -12,19 +13,25 @@
 # What stage writes, and the code that reads it:
 #   ~/showcase/demo-app/                    a tiny Node project with tests (the agent runs them; scene 4)
 #   ~/Videos/Showcase, ~/Pictures/Showcase  clips and stills made with ffmpeg's test sources (Cutter)
-#   ~/.local/share/os/calendar.ics          demo events this week (os-shell bar/calendar.rs reads it);
+#   ~/.local/share/os/calendar.ics          demo events this week (os-calendar sources.rs reads it);
 #                                           when that file already exists: ~/.local/share/os/showcase-calendar/
-#                                           plus ~/.config/khal/config (calendar.rs reads khal's `path`
+#                                           plus ~/.config/khal/config (sources.rs reads khal's `path`
 #                                           entries), only when there is no khal config yet
-#   ~/todo.md                               the Home workspace's fixed todo tile (/etc/os/workspaces/work.toml)
-#   ~/artifacts/showcase-*/                 tiles made through `os-mcp tool tile_kit` (the catalog's kits)
+#   ~/artifacts/ws-work-welcome/            Home's starter Welcome note, moved into the backup for the shoot
+#                                           (its 3x2 cell holds the demo tiles); restore moves it back
+#   ~/artifacts/showcase-*/                 Home's demo tiles, made through `os-mcp tool tile_kit` on
+#                                           workspace "work" at fixed cells under the starter's top row
 #   ~/.local/share/os/collections/showcase_board.*   the board's cards (os-collections, `collection_upsert`)
 #   ~/.config/os/settings.json              "theme" (through `os-settings theme`), "performance": "balanced"
-#                                           (Turbo off), "reduce_motion": false
+#                                           (Turbo off), "reduce_motion": false, "dock_scale": 1.0
 #   the shell's notifications               `/notify-clear` and `/notify-dnd on` through `os-ctl say`
 #
 # It never reads or writes API keys or the provider config, never installs anything and never deletes a
 # path that is not one of the demo's own (see deletable below).
+if [ -z "${BASH_VERSION:-}" ]; then
+  echo "prep: run this with bash: bash prep.sh ..." >&2
+  exit 2
+fi
 set -eu
 
 die() { printf 'prep: %s\n' "$*" >&2; exit 1; }
@@ -55,10 +62,17 @@ FILES='.config/os/settings.json
 .local/state/os-shell/notifications.json
 .local/state/os-shell/reminders.json
 .local/state/os-shell/approved-commands.json
+.local/state/os/workspaces/seeded.json
 artifacts/.layout.json
 artifacts/.keep.json
-artifacts/.intents.json
-todo.md'
+artifacts/.intents.json'
+
+# Home's starter tiles (/etc/os/workspaces/work.toml [[tiles.seed]], placed once by `os-mcp seed-tiles`,
+# which records each id in seeded.json above so a removed one never comes back). Stage moves the ones
+# in HIDE into the backup and restore moves them back; the others stay on screen. The demo tiles go in
+# the cells the hidden ones leave (see stage_tiles).
+STARTER='ws-work-clock ws-work-cpu ws-work-guide ws-work-welcome'
+HIDE='ws-work-welcome'
 
 # Folders whose absence backup notes: restore removes them again when they are empty.
 DIRS='showcase
@@ -71,6 +85,7 @@ artifacts
 .local/share/os/collections
 .local/share/os/memory
 .local/state/os
+.local/state/os/workspaces
 .local/state/os-shell'
 
 # The demo's own places: the only paths stage records as whole trees and restore may delete with rm -r.
@@ -119,6 +134,28 @@ track() { # KIND PATH   (tree: a demo folder or file of its own; dir: an empty p
     *) die "internal: unknown manifest kind $1" ;;
   esac
   printf '%s\t%s\n' "$1" "$2" >> "$MAN"
+}
+
+# A starter tile stage may hide: one of HIDE, by its id.
+hideable() {
+  local id
+  for id in $HIDE; do [ "$1" = "$id" ] && return 0; done
+  return 1
+}
+
+# The synced calendars' folders (os-calendar: ~/.local/share/os/calendars/<account>/<calendar>/) of the
+# accounts in ~/.config/os/calendar/accounts.json: where calendar_add writes. Prints one per line.
+synced_calendars() {
+  local acct d
+  command -v jq > /dev/null 2>&1 || return 0
+  [ -s "$H/.config/os/calendar/accounts.json" ] || return 0
+  jq -r '.accounts[]? | select((.id | type) == "string" and (.provider | type) == "string" and (.url | type) == "string") | .id' \
+    "$H/.config/os/calendar/accounts.json" 2> /dev/null | while IFS= read -r acct; do
+    [[ "$acct" =~ ^[a-z0-9_][a-z0-9_-]{0,39}$ ]] || continue
+    for d in "$H/.local/share/os/calendars/$acct"/*/; do
+      [ -d "$d" ] && printf '%s\n' "${d%/}"
+    done
+  done
 }
 
 # Makes DIR and every missing folder between HOME and it, noting each one it made.
@@ -183,6 +220,7 @@ cmd_backup() {
     printf 'theme=%s\n' "$(jq -r '.theme // ""' "$H/.config/os/settings.json" 2> /dev/null || :)"
     printf 'performance=%s\n' "$(jq -r '.performance // ""' "$H/.config/os/settings.json" 2> /dev/null || :)"
     printf 'reduce_motion=%s\n' "$(jq -r '.reduce_motion // ""' "$H/.config/os/settings.json" 2> /dev/null || :)"
+    printf 'dock_scale=%s\n' "$(jq -r '.dock_scale // ""' "$H/.config/os/settings.json" 2> /dev/null || :)"
     printf 'dnd=%s\n' "$(jq -r '.dnd // false' "$H/.local/state/os-shell/notifications.json" 2> /dev/null || echo false)"
   } > "$dir/meta"
   date '+%Y-%m-%d %H:%M:%S' > "$dir/complete"
@@ -333,16 +371,20 @@ stage_calendar() {
   fi
 }
 
-stage_todo() {
-  if [ -e "$H/todo.md" ]; then say "stage: ~/todo.md replaced by the demo list (the backup holds yours)"; else say "stage: ~/todo.md (the Home workspace's todo tile)"; fi
-  cat > "$H/todo.md" << 'EOF'
-# Today
-
-- [ ] Record the showcase
-- [ ] Send the poster to print
-- [x] Fix the dock spacing
-- [ ] Book the room for Friday
-EOF
+# Moves the starter tiles in HIDE into the backup (BACKUP/hidden/<id>), noting each in the manifest. The
+# seeded ledger keeps their ids, so the seeder does not place them again while they are away.
+stage_hide_starter() {
+  local b=$1 id
+  for id in $HIDE; do
+    hideable "$id" || continue
+    if [ -d "$H/artifacts/$id" ] && [ ! -L "$H/artifacts/$id" ]; then
+      [ ! -e "$b/hidden/$id" ] || die "internal: $b/hidden/$id exists already"
+      mkdir -p "$b/hidden"
+      printf '%s\t%s\n' hidden "$id" >> "$MAN"
+      mv -- "$H/artifacts/$id" "$b/hidden/$id"
+      say "stage: Home's starter tile $id is in the backup for the shoot (restore puts it back)"
+    fi
+  done
 }
 
 # os-mcp tool tile_kit '<json>' for one tile, unless a tile with that id exists. Args: ID JSON
@@ -359,25 +401,38 @@ make_tile() {
 }
 
 stage_tiles() {
-  local coll=$H/.local/share/os/collections card
+  local coll=$H/.local/share/os/collections
   if ! command -v os-mcp > /dev/null 2>&1; then warn "skipped the tiles: os-mcp is not installed"; return 0; fi
   mkdir_tracked "$H/artifacts"
-  make_tile showcase-launch-note "$(jq -nc '{kit: "notes", id: "showcase-launch-note", title: "Launch week",
-    params: {note: "# Launch week\n- [ ] Record the showcase\n- [x] Fix the dock spacing\n- [ ] Write the release notes"}}')" || :
-  make_tile showcase-idea-note "$(jq -nc '{kit: "notes", id: "showcase-idea-note", title: "Ideas",
-    params: {note: "A poster for the release: one dot per commit.\nAsk the print shop about matte paper."}}')" || :
-  make_tile showcase-groceries "$(jq -nc '{kit: "tick", id: "showcase-groceries", title: "Groceries", size: "2x2",
-    params: {title: "Groceries", items: ["Coffee beans", "Oat milk", "Lemons", "Bread", "Tomatoes", "Olive oil"]}}')" || :
-  make_tile showcase-today "$(jq -nc '{kit: "today", id: "showcase-today", size: "2x2"}')" || :
+  # Home at 1920x1080 has 6 columns and 4 rows above the dock (os-shell desktop.rs: rows of 168 px and
+  # 14 px gaps from y 76 down to 150 px above the bottom, at dock_scale 1.0). The starter keeps row 0
+  # (Clock [0,0], CPU [2,0], Guide [4,0]); the Welcome note's 3x2 at [0,1] is hidden, so:
+  #   rows 1-2: Month [0,1] 3x2, Launch board [3,1] 3x2
+  #   row 3:    Groceries [0,3] 2x1, Launch week [2,3] 2x1, [4,3] left free
+  # Each goes on workspace "work" (Home) at its cell; a tile it covers there moves down.
+  make_tile showcase-month "$(jq -nc '{kit: "month", id: "showcase-month", size: "3x2",
+    place: {workspace: "work", cell: [0, 1]}}')" || :
   if [ -e "$coll/showcase_board.jsonl" ] || [ -e "$coll/showcase_board.schema.json" ]; then
     warn "skipped the board: the collection showcase_board exists"
-    return 0
+  else
+    stage_board "$coll"
   fi
+  make_tile showcase-groceries "$(jq -nc '{kit: "tick", id: "showcase-groceries", title: "Groceries", size: "2x1",
+    params: {title: "Groceries", items: ["Coffee beans", "Oat milk", "Lemons", "Bread", "Tomatoes", "Olive oil"]},
+    place: {workspace: "work", cell: [0, 3]}}')" || :
+  make_tile showcase-launch-note "$(jq -nc '{kit: "notes", id: "showcase-launch-note", title: "Launch week", size: "2x1",
+    params: {note: "# Launch week\n- [ ] Record the showcase\n- [x] Fix the dock spacing\n- [ ] Write the release notes"},
+    place: {workspace: "work", cell: [2, 3]}}')" || :
+}
+
+stage_board() {
+  local coll=$1 card
   mkdir_tracked "$coll"
   track tree "$coll/showcase_board.schema.json"
   track tree "$coll/showcase_board.jsonl"
   if make_tile showcase-board "$(jq -nc '{kit: "kanban", id: "showcase-board", title: "Launch board", size: "3x2",
-    params: {columns: ["To do", "Doing", "Done"], collection: "showcase_board"}}')"; then
+    params: {columns: ["To do", "Doing", "Done"], collection: "showcase_board"},
+    place: {workspace: "work", cell: [3, 1]}}')"; then
     for card in 'Poster proofs|To do' 'Release notes|To do' 'Showcase video|Doing' 'Dock spacing|Done' 'Pick the theme|Done'; do
       os-mcp tool collection_upsert "$(jq -nc --arg t "${card%|*}" --arg s "${card#*|}" '{name: "showcase_board", record: {text: $t, status: $s}}')" > /dev/null 2>&1 ||
         warn "the card \"${card%|*}\" was not added"
@@ -387,8 +442,8 @@ stage_tiles() {
 }
 
 stage_settings() {
-  settings_merge '. + {performance: "balanced", reduce_motion: false}'
-  say "stage: Turbo off (performance balanced), reduce motion off"
+  settings_merge '. + {performance: "balanced", reduce_motion: false, dock_scale: 1.0}'
+  say "stage: Turbo off (performance balanced), reduce motion off, dock size 1.0"
   if command -v os-settings > /dev/null 2>&1; then
     if os-settings theme "$START_THEME" > /dev/null; then say "stage: theme $START_THEME"; else warn "os-settings could not set the theme $START_THEME"; fi
   else
@@ -403,9 +458,9 @@ stage_notifications() {
   if shell_up && command -v os-ctl > /dev/null 2>&1; then
     os-ctl say /notify-clear
     os-ctl say /notify-dnd on
-    say "stage: notifications cleared, Do Not Disturb on"
+    say "stage: notifications cleared, Do not disturb on"
   else
-    warn "the shell is not running: clear the notifications and turn on Do Not Disturb from the bell once it is"
+    warn "the shell is not running: clear the notifications and turn on Do not disturb in the bell panel once it is"
   fi
 }
 
@@ -421,7 +476,7 @@ cmd_stage() {
   stage_project
   stage_media
   stage_calendar
-  stage_todo
+  stage_hide_starter "$b"
   stage_tiles
   stage_settings
   stage_notifications
@@ -429,13 +484,33 @@ cmd_stage() {
 }
 
 # --------------------------------------------------------------------------------------- restore
+# The events the OS added (UID ...@os, os-calendar ics.rs new_uid) to a synced calendar since FILE was
+# written. Read only.
+list_shoot_events() {
+  local since=$1 dir f uid title found=0
+  [ -f "$since" ] || return 0
+  while IFS= read -r dir; do
+    while IFS= read -r f; do
+      uid=$(tr -d '\r' < "$f" | sed -n 's/^UID://p' | head -n 1)
+      case $uid in *@os) ;; *) continue ;; esac
+      title=$(tr -d '\r' < "$f" | sed -n 's/^SUMMARY[^:]*://p' | head -n 1)
+      if [ "$found" = 0 ]; then
+        say "events added to your synced calendar during the shoot (restore leaves them; delete one with"
+        say "  os-mcp tool calendar_delete '{\"uid\": \"<uid>\"}'  or ask the agent):"
+        found=1
+      fi
+      say "  ${title:-(no title)}  uid $uid  (${dir#"$H"/})"
+    done < <(find "$dir" -maxdepth 1 -type f -name '*.ics' -newer "$since" 2> /dev/null)
+  done < <(synced_calendars)
+}
+
 cmd_restore() {
   local b kind path rel orig_dnd new
   b=$(latest_backup) || die "no backup to restore"
   [ -f "$b/complete" ] || die "$b is not complete"
   [ ! -f "$b/restored" ] || die "$b was restored already (on $(cat "$b/restored"))"
   orig_dnd=$(sed -n 's/^dnd=//p' "$b/meta" 2> /dev/null | head -n 1)
-  # The shell keeps Do Not Disturb and the notification history in memory: set it back first.
+  # The shell keeps Do not disturb and the notification history in memory: set it back first.
   if shell_up && command -v os-ctl > /dev/null 2>&1; then
     if [ "$orig_dnd" = true ]; then os-ctl say /notify-dnd on; else os-ctl say /notify-dnd off; fi
     sleep 1
@@ -447,6 +522,19 @@ cmd_restore() {
       if deletable "$path"; then rm -rf -- "$path"; else warn "kept $path: not a demo path"; fi
     fi
   done < <(tac "$b/manifest")
+  # 1b. Home's starter tiles stage hid: moved back from the backup (never over a tile made since).
+  while IFS=$'\t' read -r kind path; do
+    [ "$kind" = hidden ] || continue
+    if ! hideable "$path"; then warn "kept the hidden entry $path: not a starter tile"; continue; fi
+    if [ ! -d "$b/hidden/$path" ]; then warn "the hidden starter tile $path is not in $b/hidden"; continue; fi
+    if [ -e "$H/artifacts/$path" ] || [ -L "$H/artifacts/$path" ]; then
+      warn "kept $b/hidden/$path: a tile $path exists again on the desktop"
+      continue
+    fi
+    mkdir -p "$H/artifacts"
+    mv -- "$b/hidden/$path" "$H/artifacts/$path"
+  done < "$b/manifest"
+  rmdir -- "$b/hidden" 2> /dev/null || :
   # 2. The files as they were: copied back, or removed when they were absent.
   while IFS= read -r rel; do
     path=$H/$rel
@@ -480,6 +568,9 @@ cmd_restore() {
   [ -z "${new// /}" ] || say "left on the desktop (made during the shoot, not by stage): $new"
   new=$(comm -13 <(sort "$b/workspaces.list") <({ ls -A "$H/.config/os/workspaces" 2> /dev/null || :; } | sort) | tr '\n' ' ')
   [ -z "${new// /}" ] || say "workspace definitions made during the shoot (remove them from their cartridge menu): $new"
+  # Events calendar_add wrote to a connected account during the shoot (scene 3): they have synced to the
+  # account, so restore does not touch them; it names them and the call that deletes each one.
+  list_shoot_events "$b/manifest"
   date '+%Y-%m-%d %H:%M:%S' > "$b/restored"
   say "restored from $b"
 }
@@ -491,7 +582,7 @@ todo() { printf '  TODO  %s\n' "$*"; NOT_READY=$((NOT_READY + 1)); }
 info() { printf '  info  %s\n' "$*"; }
 
 cmd_check() {
-  local s=$H/.config/os/settings.json prov mon w h scale perf rmo theme lang dnd hist b chat comp first free m
+  local s=$H/.config/os/settings.json prov mon w h scale perf rmo theme lang dnd hist b chat comp first free m dock cals id ws other missing
   say "pre-flight:"
   # Screen
   if in_hyprland && command -v jq > /dev/null 2>&1; then
@@ -512,6 +603,8 @@ cmd_check() {
     if [ "$rmo" = true ]; then todo "reduce motion is on (Settings > Appearance)"; else ok "reduce motion off"; fi
     if [ "$theme" = "$START_THEME" ]; then ok "theme $theme"; else todo "theme is $theme, the script starts in $START_THEME"; fi
     if [ "$lang" = en ]; then ok "UI language English"; else todo "UI language is $lang: the script's captions and prompts are English"; fi
+    dock=$(jq -r '.dock_scale // 1 | tostring' "$s")
+    case $dock in 1 | 1.0) ok "dock size 1.0" ;; *) todo "dock size is $dock: Home's demo tiles are laid out for 1.0 (Settings > Appearance > Dock size, or prep.sh stage)" ;; esac
     case $(jq -r '.dictation // "on"' "$s") in off) todo "dictation is off (Settings > Sound)" ;; *) ok "dictation on" ;; esac
   else
     info "no settings.json yet: defaults (Turbo off, theme paper)"
@@ -525,8 +618,8 @@ cmd_check() {
   if command -v jq > /dev/null 2>&1 && [ -s "$H/.local/state/os-shell/notifications.json" ]; then
     dnd=$(jq -r '.dnd // false' "$H/.local/state/os-shell/notifications.json")
     hist=$(jq -r '(.history // []) | length' "$H/.local/state/os-shell/notifications.json")
-    if [ "$dnd" = true ]; then ok "Do Not Disturb on"; else todo "Do Not Disturb is off (the bell's panel, or prep.sh stage)"; fi
-    if [ "$hist" = 0 ]; then ok "notification history empty"; else todo "$hist notifications in the history (the bell's Clear)"; fi
+    if [ "$dnd" = true ]; then ok "Do not disturb on"; else todo "Do not disturb is off (the bell panel, or prep.sh stage)"; fi
+    if [ "$hist" = 0 ]; then ok "notification history empty"; else todo "$hist notifications in the history (the bell panel's Clear all)"; fi
   else
     todo "cannot read the notification state (is the shell running?)"
   fi
@@ -551,9 +644,9 @@ cmd_check() {
     free=$(jq -r '[.chain[]? | select(.on)][0].free // false' "$prov")
     info "providers: first on ${first:-none}; chat ${chat:-the list}; composer ${comp:-the list}"
     if [ -z "$chat" ] && [ "$free" = true ]; then
-      todo "the agent starts on a free model: pick one paid model for Chat and Composer in Settings > Agent"
+      todo "the agent starts on a free model: pick one paid model for Conversation and Workspace composer in Settings > Agent > Models by task"
     elif [ -n "$chat" ] && [ "$chat" != "$comp" ]; then
-      todo "Chat and Composer use different models: use the same one for steady takes"
+      todo "Conversation and Workspace composer use different models: use the same one for steady takes"
     else
       ok "a model is set"
     fi
@@ -561,7 +654,7 @@ cmd_check() {
     todo "cannot read the provider list"
   fi
   if grep -qs '^approvals=all' /etc/os/agent-policy; then
-    todo "the agent policy allows everything: scene 4's permission ask will not appear (Settings > Agent > approvals: ask)"
+    todo "the agent policy allows everything: scene 4's permission ask will not appear (Settings > Agent permissions > Permission requests: Ask every time)"
   fi
   # Apps the script opens
   command -v node > /dev/null 2>&1 && ok "node installed (the demo tests)" || todo "node is missing: the demo tests cannot run"
@@ -571,6 +664,42 @@ cmd_check() {
     if [ "$(ollama list 2> /dev/null | tail -n +2 | grep -c .)" -gt 0 ]; then ok "a local model is installed (scene 5)"; else todo "no local model: pull a small one in Models before the shoot"; fi
   else
     todo "ollama is not installed (Models, scene 5)"
+  fi
+  # Home: the starter's top row stays, the demo tiles fill the rest; any other tile there pushes them down.
+  if [ -f "$H/.local/state/os/onboarded" ]; then ok "setup finished (Home's starter is placed)"; else todo "setup has not finished: finish it before prep.sh stage, so Home's starter is placed first"; fi
+  missing=""
+  for id in $STARTER; do
+    hideable "$id" && continue
+    [ -d "$H/artifacts/$id" ] || missing="$missing $id"
+  done
+  if [ -z "$missing" ]; then ok "Home's top row (Clock, CPU, Guide)"; else info "not on Home:$missing (a removed starter tile stays removed: row 0 shows a gap)"; fi
+  missing=""
+  for id in showcase-month showcase-board showcase-groceries showcase-launch-note; do
+    [ -d "$H/artifacts/$id" ] || missing="$missing $id"
+  done
+  if [ -z "$missing" ]; then ok "Home's demo tiles"; else todo "demo tiles missing:$missing (prep.sh stage)"; fi
+  other=""
+  for id in "$H"/artifacts/*/; do
+    [ -f "${id}view.json" ] || continue
+    id=${id%/}
+    id=${id##*/}
+    case " $STARTER " in *" $id "*) continue ;; esac
+    case $id in showcase-*) continue ;; esac
+    ws=$(jq -r '.workspace // "" | tostring' "$H/artifacts/$id/view.json" 2> /dev/null || :)
+    if [ -z "$ws" ] || [ "$ws" = all ]; then
+      # No workspace: a ws-<name>- id belongs to that workspace, any other tile is global (Home shows those).
+      case $id in ws-work-*) ws=work ;; ws-*) continue ;; *) ws=work ;; esac
+    fi
+    [ "$ws" = work ] && other="$other $id"
+  done
+  if [ -z "$other" ]; then ok "no other tiles on Home"; else todo "these tiles show on Home too and push the demo tiles down:$other (drag them to another workspace for the shoot)"; fi
+  # Scene 3's calendar: calendar_add writes only to a connected account (os-mcp ostools/calendar.rs).
+  cals=$(synced_calendars | grep -c . || :)
+  if [ "${cals:-0}" -gt 0 ]; then
+    info "calendar: an account is connected ($cals calendars): scene 3 takes the calendar path (calendar_add; the event syncs to the account, restore lists it)"
+    info "calendar: the account's own events show on the Month tile and in the clock's dropdown: hide private calendars in Settings > Calendar, or use a demo account"
+  else
+    info "calendar: no account connected, calendar_add is refused: scene 3 takes the reminder path (a reminder and a day note)"
   fi
   # Staged?
   if b=$(latest_backup) && [ -f "$b/manifest" ] && [ ! -f "$b/restored" ]; then ok "staged from $b"; else todo "not staged: prep.sh backup, then prep.sh stage"; fi

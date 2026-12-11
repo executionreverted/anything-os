@@ -57,6 +57,8 @@ case $XKB_LAYOUT in ''|*[!a-z0-9,_-]*) echo "bad keyboard layout: $XKB_LAYOUT"; 
 
 [ "$(id -u)" = 0 ] || { echo "run as root"; exit 1; }
 [ -x "$SHELL_BIN" ] || { echo "shell binary missing: $SHELL_BIN"; exit 1; }
+KIT="$SCRIPT_DIR/../tools/showcase"   # the showcase kit the OSDROP partition carries
+for f in SCRIPT.md prep.sh record.sh; do [ -f "$KIT/$f" ] || { echo "showcase kit file missing: $KIT/$f"; exit 1; }; done
 
 # Development SSH key (stays only in WSL; only the .pub goes into the image).
 if [ "$DIST" != 1 ] && [ ! -f "$DEV_KEY.pub" ]; then
@@ -363,6 +365,10 @@ echo "== OSDROP initial contents"
 mkdir -p /tmp/osdrop && mount "$P3" /tmp/osdrop
 mkdir -p /tmp/osdrop/logs
 cp "$SCRIPT_DIR/drop-README.txt" /tmp/osdrop/README.txt
+# The showcase (promo video) kit. FAT keeps no exec bit (the fstab umask shows every file as 755), so the
+# README and SCRIPT.md say to run the scripts with bash. Both images (dev and --dist) get it.
+mkdir -p /tmp/osdrop/showcase-kit
+cp "$KIT/SCRIPT.md" "$KIT/prep.sh" "$KIT/record.sh" /tmp/osdrop/showcase-kit/
 umount /tmp/osdrop
 
 echo "== shell dependencies"

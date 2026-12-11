@@ -11,6 +11,11 @@
 # The recorder is gpu-screen-recorder (the GPU encodes), else wf-recorder (the CPU encodes); a
 # gpu-screen-recorder that cannot start (no hardware encoder, in some VMs) hands over to wf-recorder.
 # SHOWCASE_MONITOR=<name> records that monitor instead of the focused one.
+# Run it with bash; it works from a read-only or noexec folder (bash /mnt/drop/showcase-kit/record.sh status).
+if [ -z "${BASH_VERSION:-}" ]; then
+  echo "record: run this with bash: bash record.sh ..." >&2
+  exit 2
+fi
 set -eu
 
 die() { printf 'record: %s\n' "$*" >&2; exit 1; }
@@ -151,5 +156,5 @@ case ${1:-} in
   stop) cmd_stop ;;
   toggle) shift; if current_pid > /dev/null; then cmd_stop; else cmd_start "$@"; fi ;;
   status) cmd_status ;;
-  *) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
