@@ -445,11 +445,40 @@ local function os_tile_browser(w)
     end
     return false
 end
+-- A window that opens while a floating panel (Settings, a scroll, a note, the snap editor) is up on its
+-- workspace would tile behind that panel, out of sight: the terminal or the Files window Settings opens,
+-- the editor a note opens. It floats instead, centred, so it opens in front of the panel with the focus
+-- a new window takes; os_fit_float keeps it in the work area once it floats. A window that already
+-- floats needs nothing (a newer floating window stacks above the older ones and takes the focus), and
+-- a browser's main window keeps tiling (os_tile_browser above).
+local OS_PANELS = { ["os-settings"] = true, ["os-scroll"] = true, ["os-note"] = true, ["os-snap"] = true }
+local function os_over_panel(w)
+    if not (w and w.workspace) or w.floating then
+        return false
+    end
+    local addr = tostring(w.address or "")
+    local ws = w.workspace.id
+    if not addr:match("^0x%x+$") or type(ws) ~= "number" or ws < 1 then
+        return false
+    end
+    for _, o in ipairs(hl.get_windows()) do
+        if o.floating and OS_PANELS[tostring(o.class or "")] and o.workspace and o.workspace.id == ws
+            and tostring(o.address or "") ~= addr then
+            local sel = "address:" .. addr
+            hl.dispatch(hl.dsp.window.float({ action = "set", window = sel }))
+            hl.dispatch(hl.dsp.window.center({ window = sel }))
+            return true
+        end
+    end
+    return false
+end
 pcall(hl.on, "window.open", function(w)
     local ok, tiled = pcall(os_tile_browser, w)
-    if not (ok and tiled) then
-        pcall(os_fit_float, w)
+    if ok and tiled then
+        return
     end
+    pcall(os_over_panel, w)
+    pcall(os_fit_float, w)
 end)
 pcall(hl.on, "window.update_state", function(w)
     pcall(os_fit_float, w)
@@ -474,8 +503,9 @@ hl.window_rule({
     center = true,
     size = { 875, 600 },
 })
--- Short steps the OS opens in a terminal (signing in to an agent, …) float centred instead of
--- squeezing the tiled windows: os-term --class os-popup.
+-- Short steps the OS opens in a terminal (a system update from Settings, installing the model engine,
+-- GitHub's sign-in, …) float centred in front of the app that opened them, with the focus, instead of
+-- squeezing the tiled windows or tiling behind a floating app: os-term --class os-popup.
 hl.window_rule({
     name = "os-float-popup",
     match = { class = "^(os-popup)$" },
