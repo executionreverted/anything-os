@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Guide</title>
+  <link rel="stylesheet" href="guide.css">
+</head>
+<body>
+  <main class="sheet">
+    <header class="top">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6"/></svg>
+      <h1>Guide</h1>
+    </header>
+    <p class="lede">How this desktop works, on one page. It is stored on this computer and works offline.</p>
+
+    <nav aria-label="Contents">
+      <ul class="contents">
+        <li><a href="#start">Getting started</a></li>
+        <li><a href="#agent">The dock and the agent</a></li>
+        <li><a href="#workspaces">Workspaces</a></li>
+        <li><a href="#tiles">Tiles</a></li>
+        <li><a href="#keys">Keys</a></li>
+        <li><a href="#apps">Apps</a></li>
+        <li><a href="#settings">Settings</a></li>
+        <li><a href="#trouble">Troubleshooting</a></li>
+        <li><a href="#privacy">Privacy</a></li>
+      </ul>
+    </nav>
+
+    <section id="start">
+      <h2>Getting started</h2>
+      <p>This desktop is built by asking. You say what you need, and the agent makes it: a tile on the desktop, an app opened, a file found, an answer.</p>
+      <ol>
+        <li>Click the orb in the dock at the bottom of the screen and type what you want. <kbd>Super+A</kbd> asks about a selection or part of the screen; press <kbd>Esc</kbd> there to just get the input.</li>
+        <li>Try a tile: "a tile with the weather in Istanbul", "a checklist for the move", "show my calendar for this week". It appears on the desktop.</li>
+        <li>Make a workspace for something you do: <kbd>Alt+W</kbd> opens the workspace list, <strong>+</strong> takes one sentence ("writing my thesis in LaTeX") and the agent proposes the whole workspace for you to accept.</li>
+        <li><kbd>Super+Space</kbd> opens any app, file or setting. <kbd>Alt+Tab</kbd> switches windows. <kbd>Super+/</kbd> shows every key.</li>
+        <li><kbd>Super+,</kbd> opens Settings: the look, the agent's models, Wi-Fi, displays and more.</li>
+      </ol>
+      <p>Home starts with a clock, the CPU load, a welcome note and the dot that opens this guide. They are ordinary tiles: right-click one and pick <strong>Move to attic</strong> to remove it. <kbd>Super+T</kbd> (the tile catalog) has each of them again.</p>
+    </section>
+
+    <section id="agent">
+      <h2>The dock and the agent</h2>
+      <p>The dock at the bottom holds your apps and the orb. The orb is the agent: click it to type, and it answers in a panel above the dock or by changing the desktop. Its dial shows what it is doing: one blue tick when idle, a sweep while it thinks, an orange tick for each step it takes, a red mark when it needs you to approve something.</p>
+      <ul>
+        <li>Ask in plain words, in English or Turkish. It can open and arrange windows, find and move files, make tiles, set reminders, change the look and keys, and explain what it did.</li>
+        <li>It asks before anything that deletes, closes or changes a lot. Settings &gt; Agent permissions says what it may do without asking.</li>
+        <li>Things it removes go to the attic (<code>~/attic</code>), kept for 7 days, so they can be restored.</li>
+        <li><kbd>Super+Shift+A</kbd> lists earlier conversations to pick one up again. Right-click the orb for a new session.</li>
+        <li>Drop a file on the dock to hand it to the agent.</li>
+      </ul>
+    </section>
+
+    <section id="workspaces">
+      <h2>Workspaces</h2>
+      <p>Workspaces keep each activity apart. They sit as tabs in the top bar, each with its name, logo and colour. Home (the dot) is workspace 1, your main desktop.</p>
+      <ul>
+        <li><kbd>Super+1-9</kbd> goes to a workspace, <kbd>Super+Shift+1-9</kbd> sends the active window there.</li>
+        <li><kbd>Alt+W</kbd> lists them (a digit switches); <kbd>Super+`</kbd> (the key left of 1) shows them all with their windows.</li>
+        <li>A new one: <strong>+</strong> in the workspace list. "Agent builds it" takes one sentence; the agent may ask a question or two, then proposes it whole (its tiles, apps and browser tabs) and you accept or reject it.</li>
+        <li>A workspace is a tile board (tiles under the windows) or an app workspace (its apps open on entry). Rename, recolour or change one in Settings &gt; Workspaces.</li>
+        <li>Super-drag a window onto a workspace tab in the top bar to move it there.</li>
+      </ul>
+    </section>
+
+    <section id="tiles">
+      <h2>Tiles</h2>
+      <p>Tiles are small live instruments on the desktop, under your windows: a clock, the weather, a checklist, a repository's builds. They sit on a grid of six columns.</p>
+      <h3>Add</h3>
+      <ul>
+        <li><kbd>Super+T</kbd> opens the catalog: clocks, system meters, notes, media, GitHub and more, each with a preview. Click one to add it.</li>
+        <li>Or ask the agent for any tile at all: "a countdown to June 1", "the top stories from a feed".</li>
+      </ul>
+      <h3>Move, resize, edit</h3>
+      <ul>
+        <li>Drag a tile to move it; the others make room.</li>
+        <li>Right-click a tile: <strong>Resize to</strong> its other sizes, <strong>Edit…</strong> its settings, <strong>Pin</strong> it so cleanup never takes it, <strong>Move to attic</strong> to remove it.</li>
+        <li>Right-click the desktop for <strong>Edit layout</strong>.</li>
+        <li>Sizes are columns by rows: <code>1x1</code> a square, <code>2x1</code> a strip, <code>2x2</code> a block, up to <code>4x3</code>. A tile shows more when it grows.</li>
+      </ul>
+      <p class="note">Tiles nobody uses or updates fade to the attic after a while (Settings sets how long); workspace tiles and pinned ones stay.</p>
+    </section>
+
+    <section id="keys">
+      <h2>Keys</h2>
+      <p>Every shortcut, as shipped. Change any of them in Settings &gt; Keyboard shortcuts, or ask the agent. <kbd>Super+/</kbd> shows the ones in effect.</p>
+      <h3>Apps</h3>
+      <table class="keys">
+        <tbody>
+          <tr><td>Terminal</td><td><kbd>Super+Enter</kbd></td></tr>
+          <tr><td>Browser</td><td><kbd>Super+B</kbd> or <kbd>Super+Shift+Enter</kbd></td></tr>
+          <tr><td>Files</td><td><kbd>Super+Shift+F</kbd></td></tr>
+          <tr><td>App launcher</td><td><kbd>Super+Space</kbd></td></tr>
+          <tr><td>Recent conversations with the agent</td><td><kbd>Super+Shift+A</kbd></td></tr>
+          <tr><td>Shell settings</td><td><kbd>Super+,</kbd></td></tr>
+          <tr><td>Drop-down terminal (scratchpad)</td><td><kbd>Super+S</kbd></td></tr>
+          <tr><td>Tape: your day as tracks, searchable, rewinds the desktop</td><td><kbd>Super+H</kbd></td></tr>
+          <tr><td>Keyboard shortcuts</td><td><kbd>Super+/</kbd> or <kbd>Super+K</kbd></td></tr>
+          <tr><td>Add a tile from the catalog</td><td><kbd>Super+T</kbd></td></tr>
+        </tbody>
+      </table>
+      <h3>Windows</h3>
+      <table class="keys">
+        <tbody>
+          <tr><td>Close window</td><td><kbd>Super+W</kbd> or <kbd>Super+Q</kbd></td></tr>
+          <tr><td>Fullscreen</td><td><kbd>Super+F</kbd></td></tr>
+          <tr><td>Maximize</td><td><kbd>Super+Alt+F</kbd></td></tr>
+          <tr><td>Float or tile</td><td><kbd>Super+V</kbd></td></tr>
+          <tr><td>Turn the split</td><td><kbd>Super+J</kbd></td></tr>
+          <tr><td>Keep the window&#x27;s own size in its tile</td><td><kbd>Super+P</kbd></td></tr>
+          <tr><td>Move focus</td><td><kbd>Super+arrows</kbd></td></tr>
+          <tr><td>Drag window</td><td><kbd>Super+left drag</kbd></td></tr>
+          <tr><td>Resize with the mouse</td><td><kbd>Super+right drag</kbd></td></tr>
+          <tr><td>Move or swap window</td><td><kbd>Super+Shift+arrows</kbd></td></tr>
+          <tr><td>Resize window</td><td><kbd>Super+Ctrl+arrows</kbd></td></tr>
+          <tr><td>Narrower</td><td><kbd>Super+-</kbd></td></tr>
+          <tr><td>Wider</td><td><kbd>Super+=</kbd></td></tr>
+          <tr><td>Shorter</td><td><kbd>Super+Shift+-</kbd></td></tr>
+          <tr><td>Taller</td><td><kbd>Super+Shift+=</kbd></td></tr>
+          <tr><td>Minimize to the shelf</td><td><kbd>Super+M</kbd></td></tr>
+          <tr><td>Pin to all workspaces</td><td><kbd>Super+O</kbd></td></tr>
+          <tr><td>Move window to the scratchpad</td><td><kbd>Super+Alt+S</kbd></td></tr>
+          <tr><td>Switch windows</td><td><kbd>Alt+Tab</kbd></td></tr>
+        </tbody>
+      </table>
+      <h3>Workspaces</h3>
+      <table class="keys">
+        <tbody>
+          <tr><td>Go to workspace</td><td><kbd>Super+1-9</kbd></td></tr>
+          <tr><td>Send window to workspace</td><td><kbd>Super+Shift+1-9</kbd></td></tr>
+          <tr><td>Send window to workspace, stay here</td><td><kbd>Super+Alt+Shift+1-9</kbd></td></tr>
+          <tr><td>Next workspace</td><td><kbd>Super+Tab</kbd></td></tr>
+          <tr><td>Previous workspace</td><td><kbd>Super+Shift+Tab</kbd></td></tr>
+          <tr><td>Last used workspace</td><td><kbd>Super+Ctrl+Tab</kbd></td></tr>
+          <tr><td>Overview of workspaces</td><td><kbd>Super+`</kbd></td></tr>
+          <tr><td>Workspace list: a digit switches</td><td><kbd>Alt+W</kbd></td></tr>
+          <tr><td>Tape: rewind the desktop a change at a time (hold)</td><td><kbd>Super+Alt+`</kbd></td></tr>
+          <tr><td>Tape: wind the desktop forward (hold)</td><td><kbd>Super+Alt+Shift+`</kbd></td></tr>
+          <tr><td>Gravity: tiles beside the focused window</td><td><kbd>Super+G</kbd></td></tr>
+        </tbody>
+      </table>
+      <h3>Capture</h3>
+      <table class="keys">
+        <tbody>
+          <tr><td>Ask about the selection or a region</td><td><kbd>Super+A</kbd></td></tr>
+          <tr><td>Screenshot of a region</td><td><kbd>Print</kbd></td></tr>
+          <tr><td>Screenshot of the screen</td><td><kbd>Shift+Print</kbd></td></tr>
+          <tr><td>Screenshot of the active window</td><td><kbd>Super+Print</kbd></td></tr>
+          <tr><td>Start or stop recording the screen</td><td><kbd>Super+Shift+R</kbd></td></tr>
+          <tr><td>Clipboard history</td><td><kbd>Super+Ctrl+V</kbd></td></tr>
+          <tr><td>Emoji and symbols</td><td><kbd>Super+.</kbd></td></tr>
+        </tbody>
+      </table>
+      <h3>Media and hardware</h3>
+      <table class="keys">
+        <tbody>
+          <tr><td>Volume up</td><td><kbd>Volume up key</kbd></td></tr>
+          <tr><td>Volume down</td><td><kbd>Volume down key</kbd></td></tr>
+          <tr><td>Mute</td><td><kbd>Mute key</kbd></td></tr>
+          <tr><td>Microphone on or off</td><td><kbd>Mic mute key</kbd></td></tr>
+          <tr><td>Brighter</td><td><kbd>Brightness up key</kbd></td></tr>
+          <tr><td>Dimmer</td><td><kbd>Brightness down key</kbd></td></tr>
+          <tr><td>Play or pause</td><td><kbd>Play key</kbd> or <kbd>Pause key</kbd></td></tr>
+          <tr><td>Next track</td><td><kbd>Next key</kbd></td></tr>
+          <tr><td>Previous track</td><td><kbd>Previous key</kbd></td></tr>
+        </tbody>
+      </table>
+      <h3>System</h3>
+      <table class="keys">
+        <tbody>
+          <tr><td>Lock screen</td><td><kbd>Super+L</kbd></td></tr>
+          <tr><td>Power menu</td><td><kbd>Super+Esc</kbd></td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="apps">
+      <h2>Apps</h2>
+      <table class="apps">
+        <tbody>
+          <tr><td>Terminal</td><td>The terminal. <kbd>Super+Enter</kbd>; <kbd>Super+S</kbd> drops one down over any workspace.</td></tr>
+          <tr><td>Files</td><td>The file manager: places, search, quick look, trash with undo, and a key that hands the selection to the agent.</td></tr>
+          <tr><td>Settings</td><td>Every setting, search first: type what you want to change.</td></tr>
+          <tr><td>Agents</td><td>Your coding agents in one place: their accounts and usage, every session (searchable), the ones running now.</td></tr>
+          <tr><td>Models</td><td>Local AI: the models on this computer (Ollama), a library to download from, and what is running.</td></tr>
+          <tr><td>System</td><td>The system monitor: CPU, memory, disks, network, temperatures and the processes.</td></tr>
+          <tr><td>Disk</td><td>Storage: how full each disk is, what takes the space, and what can be cleaned.</td></tr>
+          <tr><td>Pictures</td><td>The image viewer: step through a folder, zoom, turn, set a picture as the backdrop.</td></tr>
+          <tr><td>Screenshot</td><td>Shots of a region, a window or the screen, annotated; screen recording. <kbd>Print</kbd> takes a region.</td></tr>
+          <tr><td>Cutter</td><td>A simple video editor: trim, split, speed, crop, texts, and export.</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="settings">
+      <h2>Settings</h2>
+      <p><kbd>Super+,</kbd> opens Settings. A few places worth knowing:</p>
+      <ul>
+        <li><strong>Appearance</strong>: the theme (Paper, Graphite, Signal), and <strong>New theme from current</strong> to make your own colours.</li>
+        <li><strong>Agent</strong>: providers and fallback (which models answer, free ones first), models by task, and the <strong>Local endpoint</strong>: any OpenAI-compatible server such as Ollama, llama.cpp or LM Studio, on this computer or another (<code>host:port</code> is enough).</li>
+        <li><strong>Agent</strong>, heartbeat: how often the agent reviews the desktop. <strong>Edit heartbeat prompt</strong> opens <code>~/.config/os/heartbeat.md</code>, your copy of <code>/usr/share/os/heartbeat.md</code>; a section you change replaces the shipped one, <strong>Reset heartbeat prompt</strong> goes back.</li>
+        <li>The <strong>Models</strong> app runs AI on this computer: download a model there, and the agent can use it through the local endpoint.</li>
+        <li><strong>Calendar</strong>: calendar accounts to sync, and calendars to read. The clock, today and month tiles show what is next.</li>
+        <li><strong>Display</strong>: resolution and refresh rate. <strong>Keyboard and mouse</strong>: layout and pointer. <strong>Language</strong>: English or Turkish.</li>
+        <li><strong>About</strong> runs the first setup again.</li>
+      </ul>
+    </section>
+
+    <section id="trouble">
+      <h2>Troubleshooting</h2>
+      <h3>The agent does not answer</h3>
+      <ul>
+        <li>Settings &gt; Agent: is at least one provider on, with its key set? <strong>Test</strong> next to it says whether it answers. A provider that ran out of quota rests for a while; the list shows until when, and the next one takes over.</li>
+        <li>When a reply fails, its card offers <strong>Switch model</strong> and <strong>Reconnect</strong>.</li>
+        <li>Right-click the orb for a new session if a conversation is stuck.</li>
+        <li>A local model needs its server running: open the Models app and start it.</li>
+      </ul>
+      <h3>No Wi-Fi</h3>
+      <ul>
+        <li>Click the network icon in the top bar, or Settings &gt; Network, and check Wi-Fi is on. "Off by a hardware switch" means a key or switch on the computer.</li>
+        <li>No Wi-Fi device: a cable works at once; some cards need a driver package.</li>
+      </ul>
+      <h3>The screen looks wrong</h3>
+      <ul>
+        <li>Settings &gt; Display &gt; Resolution and refresh rate, or ask the agent to set it.</li>
+      </ul>
+      <h3>Logs</h3>
+      <table>
+        <tbody>
+          <tr><td><code>~/.local/state/os-shell.log</code></td><td>The shell: the desktop, the dock, the agent's connection.</td></tr>
+          <tr><td><code>~/.local/state/os/workspaces/daemon.log</code></td><td>Workspaces and their tiles.</td></tr>
+          <tr><td><code>~/.local/state/os-backdrop.log</code></td><td>The backdrop.</td></tr>
+          <tr><td><code>~/.local/state/os-update.log</code></td><td>Updates.</td></tr>
+          <tr><td><code>~/.local/state/os/theme.log</code></td><td>The theme.</td></tr>
+        </tbody>
+      </table>
+      <p class="note">Or ask the agent "what is wrong?": it can read these and run <code>os-health</code>, a one-page health report.</p>
+    </section>
+
+    <section id="privacy">
+      <h2>Privacy</h2>
+      <ul>
+        <li><strong>On this computer</strong>: your files, tiles (<code>~/artifacts</code>), notes, the agent's memory (<code>~/.local/share/os/memory</code>), your day's timeline, the attic, settings and logs. Dictation runs on this computer too.</li>
+        <li><strong>Sent out</strong>: what you ask the agent, and what it reads to answer, goes to the model provider you chose in Settings &gt; Agent. With a local model (the Models app, a local endpoint), it stays here.</li>
+        <li>Tiles that show web data (weather, feeds, GitHub) fetch it from those sites; calendar accounts sync with their servers; updates are checked and downloaded.</li>
+        <li>API keys live in <code>~/.config/os/secrets.env</code>, readable only by you. The agent never shows them.</li>
+        <li>Settings &gt; Memory turns the agent's memory off or forgets it all; Settings &gt; Data has the rest.</li>
+        <li>This guide loads nothing from the internet.</li>
+      </ul>
+    </section>
+
+    <footer>/usr/share/os/guide</footer>
+  </main>
+</body>
+</html>

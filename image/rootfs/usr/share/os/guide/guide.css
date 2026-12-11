@@ -1,0 +1,220 @@
+/* The offline guide (/usr/share/os/guide). Paper Instrument: the os-ui palette of the shipped themes
+   (paper; graphite when the system asks for dark), Geist for prose, Geist Mono for keys, labels and
+   figures. Local fonts only: nothing is fetched. */
+
+:root {
+  --desk: #e3e1db;
+  --panel: #eceae4;
+  --raised: #f7f6f2;
+  --well: #fbfaf7;
+  --seam: #cfcbc1;
+  --dot-off: #d3d0c8;
+  --ink: #151513;
+  --ink2: #57554f;
+  --ink3: #78756c;
+  --agent-text: #2a4fe0;
+  --sans: "Geist", "Inter", system-ui, sans-serif;
+  --mono: "Geist Mono", "JetBrains Mono", ui-monospace, monospace;
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --desk: #191918;
+    --panel: #1f1f1d;
+    --raised: #2a2a27;
+    --well: #34332f;
+    --seam: #3a3935;
+    --dot-off: #2c2b28;
+    --ink: #eceae4;
+    --ink2: #a3a099;
+    --ink3: #807d76;
+    --agent-text: #6f92ff;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  background: var(--desk);
+  /* The dot grid of the desk, faint. */
+  background-image: radial-gradient(var(--dot-off) 1px, transparent 1.2px);
+  background-size: 12px 12px;
+}
+
+body {
+  margin: 0;
+  padding: 48px 24px 96px;
+  color: var(--ink);
+  font: 15px/1.6 var(--sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+.sheet {
+  max-width: 820px;
+  margin: 0 auto;
+  background: var(--raised);
+  border: 1px solid var(--seam);
+  border-radius: 18px;
+  padding: 40px 48px 48px;
+}
+
+header.top {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 8px;
+}
+
+header.top svg {
+  width: 40px;
+  height: 40px;
+  flex: none;
+}
+
+header.top svg circle {
+  fill: var(--ink);
+}
+
+h1 {
+  margin: 0;
+  font-size: 28px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.lede {
+  color: var(--ink2);
+  margin: 4px 0 24px;
+}
+
+.contents {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 32px;
+  padding: 0;
+  list-style: none;
+}
+
+.contents a {
+  display: inline-block;
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: var(--well);
+  color: var(--ink2);
+  font: 12px/1.5 var(--mono);
+  text-decoration: none;
+}
+
+.contents li + li {
+  margin-top: 0;
+}
+
+.contents a:hover {
+  color: var(--ink);
+}
+
+section {
+  padding-top: 24px;
+  margin-top: 24px;
+  border-top: 1px solid var(--seam);
+}
+
+h2 {
+  margin: 0 0 12px;
+  font-size: 20px;
+  font-weight: 600;
+}
+
+h3 {
+  margin: 24px 0 8px;
+  color: var(--ink3);
+  font: 12px/1.5 var(--mono);
+  font-weight: 500;
+}
+
+p,
+li {
+  color: var(--ink);
+}
+
+ul,
+ol {
+  padding-left: 20px;
+}
+
+li + li {
+  margin-top: 4px;
+}
+
+a {
+  color: var(--agent-text);
+}
+
+code,
+kbd {
+  font: 13px/1.4 var(--mono);
+}
+
+kbd {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: var(--well);
+  border: 1px solid var(--seam);
+  white-space: nowrap;
+}
+
+code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--well);
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+
+td,
+th {
+  text-align: left;
+  vertical-align: top;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--seam);
+}
+
+td:first-child,
+th:first-child {
+  padding-right: 24px;
+}
+
+th {
+  color: var(--ink3);
+  font: 12px/1.5 var(--mono);
+  font-weight: 500;
+}
+
+table.keys td:last-child {
+  text-align: right;
+}
+
+table.apps td:first-child {
+  width: 30%;
+  font-weight: 500;
+}
+
+.note {
+  color: var(--ink2);
+  font-size: 14px;
+}
+
+footer {
+  margin-top: 40px;
+  color: var(--ink3);
+  font: 12px/1.5 var(--mono);
+}
