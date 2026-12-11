@@ -798,7 +798,7 @@ fn kanban(cx: &Cx) -> Result<Value, String> {
         e["props"]["when"] = json!(cond);
         e
     };
-    let blank = shown(d.records(json!({ "fields": ["text"], "limit": 1, "empty": cx.t("No cards yet: add the first one above", "Henüz kart yok: ilkini yukarıdan ekle") })), &none);
+    let blank = shown(d.records(json!({ "fields": ["text"], "limit": 1, "empty": cx.t("No cards yet", "Henüz kart yok") })), &none);
     let spec = if cx.wide() {
         // The board: its columns side by side.
         let span = 12 / columns.len() as u32;
