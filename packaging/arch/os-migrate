@@ -1,7 +1,8 @@
 #!/bin/bash
 # os-migrate: once per user, before the OS session writes anything, copies what it may change into
-# ~/.config/os-backup-<date>/ (same relative paths as under ~). It never deletes or moves anything, and
-# writes what it saved to MANIFEST.txt in the backup and to ~/.local/state/os/migrate.log.
+# ~/.config/os-backup-<date>/ (same relative paths as under ~; an Obsidian vault outside ~ goes under
+# outside-home/ with its full path). It never deletes or moves anything, and writes what it saved to
+# MANIFEST.txt in the backup and to ~/.local/state/os/migrate.log.
 # Run by os-desktop-session (the package's session entry); a no-op once it succeeded for this user.
 #   os-migrate          back up (once)
 #   os-migrate --force  back up again into a new folder (the marker is ignored)
@@ -21,15 +22,35 @@ LOG=$STATE/migrate.log
 # Folders are copied whole (symlinks stay links); missing ones are skipped.
 DIRS=(
   .config/hypr .config/os .config/gtk-3.0 .config/gtk-4.0 .config/qt6ct .config/fuzzel .config/fastfetch
-  .config/imv .config/mpv .config/zathura .config/btop .config/nvim
+  .config/imv .config/mpv .config/zathura .config/btop .config/nvim .config/bat .config/lazygit
   .local/share/icons/default .local/share/icons/OS-Mono .icons/default
   .local/share/gtksourceview-4/styles .local/share/applications
   .claude/skills .agents/skills .gemini/config/skills
 )
-FILES=(.bashrc .bash_profile .config/mimeapps.list)
+FILES=(.bashrc .bash_profile .config/mimeapps.list .config/starship.toml .config/obsidian/obsidian.json)
 # Firefox: os-theme appends one marked block to these files of every profile (the profiles themselves,
-# which can be gigabytes, are not copied).
+# which can be gigabytes, are not copied). profiles.ini is saved too: on the image os-theme writes one when
+# Firefox never ran (never on a package install).
 FIREFOX_FILES=(chrome/userChrome.css chrome/userContent.css user.js)
+# gsettings keys os-theme sets (in the user's dconf database, shared with other desktops): their values
+# before the first session go to gsettings.txt in the backup.
+GSETTINGS=(
+  "org.gnome.desktop.interface color-scheme" "org.gnome.desktop.interface gtk-theme"
+  "org.gnome.desktop.interface icon-theme" "org.gnome.desktop.interface cursor-theme"
+  "org.gnome.desktop.interface cursor-size" "org.gnome.desktop.interface font-name"
+  "org.gnome.desktop.interface monospace-font-name" "org.xfce.mousepad.preferences.view color-scheme"
+)
+
+# Obsidian vaults os-theme may theme (.obsidian/snippets/os.css, .obsidian/appearance.json): $OS_NOTES_VAULT,
+# every vault in obsidian.json, ~/Notes. One path per line, deduplicated.
+obsidian_vaults() {
+  local cfg=${XDG_CONFIG_HOME:-$HOME/.config}/obsidian/obsidian.json
+  {
+    [ -n "${OS_NOTES_VAULT:-}" ] && printf '%s\n' "$OS_NOTES_VAULT"
+    [ -r "$cfg" ] && grep -o '"path" *: *"[^"]*"' "$cfg" | sed 's/^"path" *: *"//; s/"$//'
+    printf '%s\n' "$HOME/Notes"
+  } | awk 'NF && !seen[$0]++'
+}
 
 case ${1:-} in
   --force|--list|'') ;;
@@ -48,6 +69,15 @@ for base in .mozilla/firefox .config/mozilla/firefox; do
     for f in "${FIREFOX_FILES[@]}"; do [ -e "$p$f" ] && items+=("$p$f"); done
   done
 done
+# Vault settings: relative to ~ when the vault is inside it, else the absolute path.
+while IFS= read -r v; do
+  case $v in
+    "$HOME"/*) v=${v#"$HOME"/} ;;
+    /*) ;;
+    *) continue ;;
+  esac
+  [ -d "$v/.obsidian" ] && items+=("$v/.obsidian")
+done < <(obsidian_vaults)
 
 if [ "${1:-}" = --list ]; then
   printf '%s\n' "${items[@]}"
@@ -66,10 +96,28 @@ mkdir -p "$DEST" "$STATE"
   echo
 } > "$DEST/MANIFEST.txt"
 for it in "${items[@]}"; do
-  cp -a --parents -- "$it" "$DEST/"
-  echo "saved ~/$it" >> "$DEST/MANIFEST.txt"
+  case $it in
+    /*) mkdir -p "$DEST/outside-home"; cp -a --parents -- "$it" "$DEST/outside-home/"
+        echo "saved $it (in outside-home$it)" >> "$DEST/MANIFEST.txt" ;;
+    *)  cp -a --parents -- "$it" "$DEST/"
+        echo "saved ~/$it" >> "$DEST/MANIFEST.txt" ;;
+  esac
 done
 [ ${#items[@]} -gt 0 ] || echo "(none of these existed: nothing to save)" >> "$DEST/MANIFEST.txt"
+# Firefox that never ran: nothing to save, and the package's session never makes a profile for it.
+[ -e .mozilla/firefox/profiles.ini ] || [ -e .config/mozilla/firefox/profiles.ini ] \
+  || echo "(no Firefox profiles.ini: Firefox never ran for this user)" >> "$DEST/MANIFEST.txt"
+if command -v gsettings > /dev/null; then
+  for k in "${GSETTINGS[@]}"; do
+    # shellcheck disable=SC2086 # "SCHEMA KEY"
+    v=$(gsettings get $k 2> /dev/null) && printf '%s %s\n' "$k" "$v"
+  done > "$DEST/gsettings.txt" || true
+  if [ -s "$DEST/gsettings.txt" ]; then
+    echo "saved gsettings.txt (restore a line: gsettings set SCHEMA KEY VALUE)" >> "$DEST/MANIFEST.txt"
+  else
+    rm -f -- "$DEST/gsettings.txt"
+  fi
+fi
 
 echo "$(date -Is) saved ${#items[@]} item(s) to ~/$DEST" >> "$LOG"
 echo "$stamp ~/$DEST" > "$MARKER"

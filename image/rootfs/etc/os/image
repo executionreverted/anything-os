@@ -1,0 +1,3 @@
+# This system is the OS image (image/build-image.sh). Only here do the session scripts write system
+# files: the GRUB theme, /etc/fonts/local.conf, Firefox policies, the icon theme (os-theme system).
+# The os-desktop package for an existing Arch system never installs this file (packaging/arch/PKGBUILD).

@@ -2,11 +2,18 @@
 # EXPERIMENTAL. A clean install from the image is recommended; never install this over a system you
 # rely on. Not published to the AUR.
 #
-# Build from a release tag (the repository must be public for the download):
-#   cd packaging/arch && makepkg -si
-# Build from a checkout instead (no download): put a tarball of the tree next to this file, e.g.
-#   git archive --prefix=llm-first-os-0.1.0/ -o packaging/arch/os-desktop-0.1.0.tar.gz HEAD
-# then `makepkg -si` uses it (makepkg takes an existing source file instead of downloading it).
+# Build. Two sources, picked by _tag below:
+# - A checkout (the default, _tag empty): in packaging/arch of a clone of the repository, run `makepkg -si`.
+#   It builds the commit checked out in that clone (a git+file source, no download): uncommitted changes are
+#   NOT built, commit them first. Another branch than the one checked out: append #branch=NAME to the source.
+#   pkgver() names the build after `git describe`: 0.1.0.rN.gHASH (N commits since the tag, or since the
+#   start without one), and makepkg writes that back into the pkgver= line below; drop the change with
+#   `git checkout -- PKGBUILD`. makepkg keeps a bare copy of the clone in packaging/arch/llm-first-os/ and
+#   builds in src/ and pkg/ there (all ignored by git; delete them by their literal names afterwards).
+# - A release: set _tag=v$_relver once that tag is on GitHub, run `updpkgsums` to fill the tarball's
+#   sha256 (it is SKIP until then and must not ship that way), then `makepkg -si` downloads and builds it.
+# The session scripts (os-migrate, os-desktop-session) and the session entry come from the same source
+# tree (packaging/arch/ in it), so they are covered by the same checksum or commit.
 #
 # Layout. Paths are the same as in the image (the programs take them from proto/prefix.rs, built with
 # the default prefix /usr): programs and the OS scripts in /usr/bin, root helpers in /usr/lib/os/bin.
@@ -17,10 +24,17 @@
 # theme, mkinitcpio, modprobe), journald/logind/sysctl/udev/zram, snapper, sshd, tty1 autologin, sudoers
 # (all but the one line for the password helper, /etc/sudoers.d/20-os-passwd),
 # /etc/profile.d (the session renders its look itself), system-wide defaults for other programs (fonts,
-# Firefox policies, mpv, zathura, nvim, mimeapps, portals, Claude Code managed settings), the pacman
+# Firefox policies, mpv, zathura, nvim, mimeapps, the GSettings override for the text editor), the pacman
 # icon hook, the passwordless polkit rules, the root-growing and USB preload services, OS release
-# updates (no /etc/os/update.pub: updates come with this package).
+# updates (no /etc/os/update.pub: updates come with this package, and no os-update-check user timer),
+# the image marker /etc/os/image (without it os-theme never writes system files, whatever sudo allows).
+# Two system-wide files are installed because the session needs them and they only affect what they name:
+# the portal choice for Hyprland sessions (/etc/xdg/xdg-desktop-portal/hyprland-portals.conf: GTK file
+# dialogs, gnome-keyring secrets; a user's own ~/.config/xdg-desktop-portal/ file wins over it, since
+# xdg-desktop-portal reads the user's config folder first) and the Claude Code bell hook
+# (/etc/claude-code/managed-settings.d/50-os-bell.json: read only by Claude Code, inert without it).
 pkgname=os-desktop
+_relver=0.1.0
 pkgver=0.1.0
 pkgrel=1
 pkgdesc="AI-first desktop on Hyprland: shell, apps and session (experimental)"
@@ -29,8 +43,8 @@ url="https://github.com/executionreverted/llm-first-os"
 # The project has no licence yet (RELEASE-CHECKLIST.md); Geist fonts are OFL-1.1.
 license=('LicenseRef-TBD' 'OFL-1.1')
 depends=(
-  # compositor and session
-  hyprland hyprlock hypridle hyprsunset hyprpolkitagent xdg-desktop-portal-hyprland xdg-desktop-portal-gtk
+  # compositor and session (hyprland.lua is the Lua config format of Hyprland 0.57)
+  'hyprland>=0.57' hyprlock hypridle hyprsunset hyprpolkitagent xdg-desktop-portal-hyprland xdg-desktop-portal-gtk
   wayland libxkbcommon libxkbcommon-x11 vulkan-icd-loader mesa fontconfig freetype2 alsa-lib dbus polkit
   # the session's power mode (os-shell --power-watch) and the charge limit (Settings › Power)
   upower
@@ -50,8 +64,10 @@ depends=(
   # calendar accounts (Settings › Calendar): two-way CalDAV sync into local folders khal reads too, and the
   # keyring client that keeps their passwords
   vdirsyncer khal libsecret
-  # local models (os-models; Vulkan offload works on most GPUs, ollama-cuda/-rocm are optional)
-  ollama ollama-vulkan
+  # the agent's default harness (`opencode acp`, proto/os-shell/src/agentpolicy.rs)
+  opencode
+  # GPU facts in health reports and the GPU decision (os-health, os-session gpu: lspci)
+  pciutils
   # the look
   noto-fonts ttf-dejavu ttf-jetbrains-mono ttf-jetbrains-mono-nerd inter-font
   adw-gtk-theme adwaita-icon-theme adwaita-cursors qt6ct
@@ -65,7 +81,6 @@ optdepends=(
   'firefox: the default browser (sign-in flows of the coding agents open it)'
   'nodejs: coding agents installed with npm (Claude Code, Codex, OpenCode)'
   'npm: installing the coding agents'
-  'opencode: the OpenCode coding agent (official repository)'
   'openai-codex: the Codex coding agent (official repository)'
   'claude-code: the Claude Code agent (AUR; or npm i -g @anthropic-ai/claude-code)'
   'mise: runtime and tool version manager'
@@ -106,6 +121,8 @@ optdepends=(
   'vulkan-swrast: software rendering fallback'
   'vulkan-tools: vulkaninfo in health reports'
   'cage: fallback compositor when Hyprland does not start'
+  'ollama: local models (os-models; without it the agent uses cloud models)'
+  'ollama-vulkan: GPU offload for local models on most GPUs'
   'ollama-cuda: NVIDIA offload for local models'
   'ollama-rocm: AMD ROCm offload for local models'
   'snapper: snapshots before package upgrades'
@@ -113,20 +130,34 @@ optdepends=(
 )
 makedepends=(rust cargo clang cmake pkgconf git wayland libxkbcommon fontconfig freetype2 alsa-lib vulkan-headers)
 options=(!lto !debug)
-backup=(etc/os/providers.json etc/os/opencode.json)
+backup=(etc/os/providers.json etc/os/opencode.json etc/xdg/xdg-desktop-portal/hyprland-portals.conf)
 install=os-desktop.install
-_srcname=llm-first-os-$pkgver
-source=(
-  "$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz"
-  os-migrate
-  os-desktop-session
-  os-desktop.desktop
-)
-# The release tarball's checksum is filled in at release time (updpkgsums); the other three are this folder's.
-sha256sums=('SKIP'
-            'SKIP'
-            'SKIP'
-            'SKIP')
+
+# Empty: build this checkout. A release: _tag=v$_relver (see the header).
+_tag=
+if [ -n "$_tag" ]; then
+  # Indented so makepkg's pkgver rewrite (local builds) never touches it.
+  pkgver=$_relver
+  _srcname=llm-first-os-$_relver
+  source=("$pkgname-$_relver.tar.gz::$url/archive/refs/tags/$_tag.tar.gz")
+  # Filled by updpkgsums when the tag exists.
+  sha256sums=('SKIP')
+else
+  # The repository this PKGBUILD sits in (packaging/arch is two levels down).
+  _srcname=llm-first-os
+  source=("$_srcname::git+file://${startdir%/packaging/arch}")
+  # A git source has no checksum; the commit is the identity.
+  sha256sums=('SKIP')
+  pkgver() {
+    cd "$_srcname"
+    local d
+    if d=$(git describe --long --tags --abbrev=7 2>/dev/null); then
+      d=${d#v}; printf '%s\n' "$d" | sed 's/-\([0-9]*\)-g/.r\1.g/'
+    else
+      printf '%s.r%s.g%s\n' "$_relver" "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+    fi
+  }
+fi
 
 # The crates built (image/build-shell-linux.sh's APPS) and the programs they produce.
 _crates=(os-shell os-mcp os-bay os-term os-files os-settings os-agents os-scroll os-note os-workspaces os-sound
@@ -170,8 +201,8 @@ package() {
   for f in "$root"/usr/bin/*; do
     install -Dm755 "$f" "$pkgdir/usr/bin/${f##*/}"
   done
-  install -Dm755 "$srcdir/os-migrate" "$pkgdir/usr/bin/os-migrate"
-  install -Dm755 "$srcdir/os-desktop-session" "$pkgdir/usr/bin/os-desktop-session"
+  install -Dm755 packaging/arch/os-migrate "$pkgdir/usr/bin/os-migrate"
+  install -Dm755 packaging/arch/os-desktop-session "$pkgdir/usr/bin/os-desktop-session"
   # Root helpers behind polkit (the actions ask for an administrator's password).
   for f in os-agent-policy os-firewall os-ollama-config os-update-root; do
     install -Dm755 "$root/usr/lib/os/bin/$f" "$pkgdir/usr/lib/os/bin/$f"
@@ -193,24 +224,39 @@ package() {
     install -Dm644 "$f" "$pkgdir/usr/share/applications/${f##*/}"
   done
   install -Dm644 "$root/usr/share/mime/packages/os-tile.xml" "$pkgdir/usr/share/mime/packages/os-tile.xml"
-  install -Dm644 "$srcdir/os-desktop.desktop" "$pkgdir/usr/share/wayland-sessions/os-desktop.desktop"
+  install -Dm644 packaging/arch/os-desktop.desktop "$pkgdir/usr/share/wayland-sessions/os-desktop.desktop"
 
-  # Defaults the session and the apps read. Never an update key: OS releases are off for the package.
-  (cd "$root" && find etc/os -type f ! -name update.pub) | while read -r f; do
+  # Defaults the session and the apps read. Never an update key (OS releases are off for the package) and
+  # never the image marker (system files stay untouched on this machine).
+  (cd "$root" && find etc/os -type f ! -path etc/os/update.pub ! -path etc/os/image) | while read -r f; do
     install -Dm644 "$root/$f" "$pkgdir/$f"
   done
   install -Dm644 "$root/etc/pam.d/os-lock" "$pkgdir/etc/pam.d/os-lock"
+  # Portals in Hyprland sessions: GTK file dialogs and settings, gnome-keyring secrets (pacman keeps a
+  # changed copy, backup=). The user's own ~/.config/xdg-desktop-portal/ file is read first and wins.
+  install -Dm644 "$root/etc/xdg/xdg-desktop-portal/hyprland-portals.conf" \
+    "$pkgdir/etc/xdg/xdg-desktop-portal/hyprland-portals.conf"
+  # The Claude Code bell hook (os-bell rings when the agent waits or finishes). Read only by Claude Code;
+  # a plain file that does nothing on a machine without it.
+  install -Dm644 "$root/etc/claude-code/managed-settings.d/50-os-bell.json" \
+    "$pkgdir/etc/claude-code/managed-settings.d/50-os-bell.json"
 
   for f in "$root"/usr/share/polkit-1/actions/*.policy; do
     install -Dm644 "$f" "$pkgdir/usr/share/polkit-1/actions/${f##*/}"
   done
-  # Geist, the icon theme, the shipped colour themes (os_ui::theme_file; the user's own themes live in
-  # ~/.config/os/themes and are never packaged) and the default Neovim config (os-desktop-session hands it to
-  # a user without one; the plugins download on its first start), the offline guide and the OS's own
-  # pictures (the dot mark Home's guide tile shows).
-  (cd "$root" && find usr/share/fonts/geist usr/share/icons/OS-Mono usr/share/os/themes usr/share/os/nvim usr/share/os/guide usr/share/os/images -type f) | while read -r f; do
+  # Geist, the icon theme and all of /usr/share/os: the shipped colour themes (os_ui::theme_file; the user's
+  # own themes live in ~/.config/os/themes and are never packaged), the default Neovim config
+  # (os-desktop-session hands it to a user without one; the plugins download on its first start), the
+  # offline guide, the OS's own pictures (the dot mark Home's guide tile shows) and heartbeat.md (the
+  # agent's default heartbeat checklist).
+  (cd "$root" && find usr/share/fonts/geist usr/share/icons/OS-Mono usr/share/os -type f) | while read -r f; do
     install -Dm644 "$root/$f" "$pkgdir/$f"
   done
+  # The marker belongs to the image alone; a package that carried it would let os-theme rewrite GRUB.
+  if [ -e "$pkgdir/etc/os/image" ]; then
+    echo "error: the image marker /etc/os/image must not be packaged" >&2
+    return 1
+  fi
   install -Dm644 "$root/usr/share/fonts/geist/OFL.txt" "$pkgdir/usr/share/licenses/$pkgname/geist-OFL.txt"
   install -Dm644 "$root/usr/share/os/nvim/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/lazyvim-starter-Apache-2.0.txt"
 }

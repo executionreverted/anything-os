@@ -209,6 +209,9 @@ for f in "$SCRIPT_DIR"/rootfs/etc/sudoers.d/*; do chmod 440 "$MNT/${f#"$SCRIPT_D
 # The shipped colour themes came with the rootfs (/usr/share/os/themes: Settings lists them, os-theme and
 # every app read them; the user's own go in ~/.config/os/themes).
 for t in paper graphite signal; do test -f "$MNT/usr/share/os/themes/$t/theme.toml"; done
+# The image marker came with the rootfs too (/etc/os/image): only with it do os-theme and the session write
+# system files (GRUB theme, fonts, Firefox policies, icons). The os-desktop package never ships it.
+test -f "$MNT/etc/os/image"
 # tty1 logs this image's user in (the rootfs file names the dev user).
 sed -i "s/--autologin cnr /--autologin $USERNAME /" "$MNT/etc/systemd/system/getty@tty1.service.d/autologin.conf"
 grep -q -- "--autologin $USERNAME " "$MNT/etc/systemd/system/getty@tty1.service.d/autologin.conf"

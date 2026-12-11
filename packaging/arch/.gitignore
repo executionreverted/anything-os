@@ -1,0 +1,6 @@
+# makepkg output (PKGBUILD): the bare copy of the checkout, build folders, packages, release tarballs.
+/llm-first-os/
+/src/
+/pkg/
+/*.pkg.tar.*
+/*.tar.gz

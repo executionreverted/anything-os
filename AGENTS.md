@@ -71,11 +71,10 @@ Interpret:
     laptop handling) is set by `/usr/bin/os-session` at every start (`detect_gpus` in
     `image/rootfs/usr/bin/os-session`); nothing to add to a config. Check it later with `os-session gpu`.
 - **Display manager**: note which one (sddm, gdm, lightdm, greetd, ly, ...) or none (text login).
-- **Passwordless sudo**: if `sudo -n true` succeeds, the session's theme step (`os-theme auto`, run by
-  `os-desktop-session`) will also write system files: `/etc/fonts/local.conf`,
-  `/etc/firefox/policies/policies.json`, `/usr/share/icons/OS-Mono`, `/boot/grub/themes/os`,
-  `/etc/default/grub.d/os-theme.cfg`, and regenerate `/boot/grub/grub.cfg`. Tell the user; step 2 backs
-  these up when this is the case.
+- **Passwordless sudo**: note it for the summary. It changes nothing for this install: the session's theme
+  step (`os-theme auto`, run by `os-desktop-session`) writes system files (`/etc/fonts/local.conf`, Firefox
+  policies, `/usr/share/icons/OS-Mono`, the GRUB theme, `grub.cfg`) only on the OS image, which carries
+  `/etc/os/image`. Neither route here installs that file; never create it on this machine.
 - **btrfs + snapper** with a `root` config: offer a snapshot now (ask first):
   `sudo snapper -c root create --description "before os-desktop"`.
 
@@ -118,6 +117,7 @@ for base in .mozilla/firefox .config/mozilla/firefox; do
     for f in chrome/userChrome.css chrome/userContent.css user.js; do save_home "$prof$f"; done
   done
 done
+command -v gsettings >/dev/null && gsettings list-recursively org.gnome.desktop.interface > "$B/gsettings.txt" 2>/dev/null || true
 pacman -Qqe > "$B/packages-explicit.txt"
 pacman -Qq  > "$B/packages-all.txt"
 systemctl list-unit-files --state=enabled --no-legend > "$B/units-system.txt"
@@ -131,7 +131,8 @@ path. Then the system files, as root, keeping owners and modes (ask once; `B` is
 ```bash
 B=/home/USER/os-backup-YYYYMMDD-HHMMSS   # write the literal path
 for p in /etc/os /etc/sudoers.d/20-os-passwd /usr/share/wayland-sessions/os-desktop.desktop \
-         /etc/xdg/xdg-desktop-portal/hyprland-portals.conf /etc/modprobe.d/os-nvidia.conf \
+         /etc/xdg/xdg-desktop-portal/hyprland-portals.conf /etc/claude-code/managed-settings.d/50-os-bell.json \
+         /etc/modprobe.d/os-nvidia.conf \
          /etc/fonts/local.conf /etc/firefox/policies/policies.json /etc/default/grub.d/os-theme.cfg \
          /boot/grub/grub.cfg /boot/grub/themes/os /usr/share/icons/OS-Mono; do
   if sudo test -e "$p"; then sudo cp -a --parents -- "$p" "$B/system/" && printf 'sys\tsaved\t%s\n' "$p"
@@ -139,6 +140,11 @@ for p in /etc/os /etc/sudoers.d/20-os-passwd /usr/share/wayland-sessions/os-desk
 done >> "$B/MANIFEST.tsv"
 sudo find "$B/system" -exec stat -c '%a %U:%G %n' {} + > "$B/system-modes.txt"
 ```
+
+If `/etc/xdg/xdg-desktop-portal/hyprland-portals.conf` was `saved` and `pacman -Qo` says no package owns it,
+the package install in step 4(a) stops on a file conflict: ask the user, then move it into the backup
+(`sudo mv` to `$B/system/...`, already copied there) before installing. A user's own portal choice belongs in
+`~/.config/xdg-desktop-portal/`, which wins over the packaged file.
 
 Check: `column -t -s $'\t' "$B/MANIFEST.tsv"` lists every path; show it to the user. The session also
 makes its own copy at its first start (`os-migrate`, `~/.config/os-backup-<date>/`); that is in addition to this one.
@@ -157,17 +163,18 @@ sudo pacman -S --needed hyprland hyprlock hypridle hyprsunset hyprpolkitagent xd
   sudo libxcrypt bash jq grim slurp wf-recorder wl-clipboard wtype playerctl brightnessctl xdg-utils \
   xdg-user-dirs ffmpeg librsvg udisks2 unzip 7zip pacman-contrib fzf zoxide eza fd bat tealdeer starship \
   lazygit neovim git ripgrep hyprpicker tesseract tesseract-data-eng tesseract-data-tur zbar \
-  gpu-screen-recorder vdirsyncer khal libsecret ollama ollama-vulkan noto-fonts ttf-dejavu ttf-jetbrains-mono \
+  gpu-screen-recorder vdirsyncer khal libsecret opencode pciutils noto-fonts ttf-dejavu ttf-jetbrains-mono \
   ttf-jetbrains-mono-nerd inter-font adw-gtk-theme adwaita-icon-theme adwaita-cursors qt6ct
 ```
 
-`ollama ollama-vulkan` (local models) are hard dependencies of the package. On route (b) the user may leave
-them out; the OS then works with cloud models only.
+The package requires `hyprland>=0.57` (step 1 checks it). `opencode` is required because the agent's default
+harness is `opencode acp`.
 
-**Recommended** (the apps the image preinstalls; OpenCode is the agent's default harness, `opencode acp`):
+**Recommended** (the apps the image preinstalls; `ollama ollama-vulkan` run local models, without them the
+agent uses cloud models only):
 
 ```bash
-sudo pacman -S --needed firefox obsidian opencode nodejs npm github-cli imv mpv zathura zathura-pdf-poppler \
+sudo pacman -S --needed firefox obsidian ollama ollama-vulkan nodejs npm github-cli imv mpv zathura zathura-pdf-poppler \
   poppler mousepad yt-dlp btop fastfetch fuzzel noto-fonts-cjk noto-fonts-emoji tree-sitter-cli gcc \
   vulkan-swrast mise uv gimp
 ```
@@ -188,7 +195,7 @@ laptops, `libva-nvidia-driver` for video decode).
 - Printing: `cups cups-pdf`. Firewall switch: `ufw`. Monitor dimming: `ddcutil`. Fallback compositor: `cage`.
 - Hardware services, only if the user does not have them yet: `bluez bluez-utils`, `power-profiles-daemon`.
   Do not install `networkmanager` on a machine that uses another network setup.
-- Diagnostics: `vulkan-tools pciutils`. Snapshots (btrfs only): `snapper snap-pac`.
+- Diagnostics: `vulkan-tools`. Snapshots (btrfs only): `snapper snap-pac`.
 
 No package of the required or recommended tiers comes from the AUR. Never remove a package here; never
 swap one the user has for ours (for example `rustup` already provides `rust`, keep it).
@@ -207,15 +214,17 @@ and keeps `/etc/os/providers.json` and `/etc/os/opencode.json` as pacman backup 
 ```bash
 sudo pacman -S --needed base-devel                 # ask
 cd ~/src/llm-first-os
-git archive --prefix=llm-first-os-0.1.0/ -o packaging/arch/os-desktop-0.1.0.tar.gz HEAD
+git status --short                                 # must be empty: only committed files are built
 cd packaging/arch
 makepkg -si                                        # builds (long: Rust, whisper.cpp), then asks pacman to install
 pacman -Ql os-desktop | head                       # check
+git checkout -- PKGBUILD                           # makepkg wrote the built version (0.1.0.rN.gHASH) into it
 ```
 
-The tarball prefix and name must match `_srcname` and `source` in the PKGBUILD (`pkgver=0.1.0`). Remove
-the generated `packaging/arch/os-desktop-0.1.0.tar.gz`, `src/` and `pkg/` there afterwards
-(`git -C ~/src/llm-first-os clean -n packaging/arch` shows them; delete by literal names).
+The PKGBUILD builds the commit checked out in this clone (its default source, a `git+file` copy of the
+repository; no download, no release tag needed). Afterwards remove what makepkg made in `packaging/arch`:
+`src/`, `pkg/`, `llm-first-os/` (a bare copy of the clone) and the `os-desktop-*.pkg.tar.zst` files
+(`git -C ~/src/llm-first-os status --ignored packaging/arch` shows them; delete by literal names).
 
 ### (b) From source, without pacman
 
@@ -253,8 +262,10 @@ inst 644 "$S/usr/share/mime/packages/os-tile.xml" /usr/share/mime/packages/os-ti
 inst 644 packaging/arch/os-desktop.desktop /usr/share/wayland-sessions/os-desktop.desktop
 inst 644 "$S/etc/pam.d/os-lock" /etc/pam.d/os-lock
 for f in "$S"/usr/share/polkit-1/actions/*.policy; do inst 644 "$f" "/usr/share/polkit-1/actions/${f##*/}"; done
-(cd "$S" && find etc/os -type f ! -name update.pub && find usr/share/fonts/geist usr/share/icons/OS-Mono \
-  usr/share/os -type f) | while read -r f; do inst 644 "$S/$f" "/$f"; done
+(cd "$S" && find etc/os -type f ! -path etc/os/update.pub ! -path etc/os/image && find usr/share/fonts/geist \
+  usr/share/icons/OS-Mono usr/share/os -type f) | while read -r f; do inst 644 "$S/$f" "/$f"; done
+inst 644 "$S/etc/xdg/xdg-desktop-portal/hyprland-portals.conf" /etc/xdg/xdg-desktop-portal/hyprland-portals.conf
+inst 644 "$S/etc/claude-code/managed-settings.d/50-os-bell.json" /etc/claude-code/managed-settings.d/50-os-bell.json
 sudo visudo -cq
 sudo update-mime-database /usr/share/mime; sudo update-desktop-database -q /usr/share/applications
 sudo fc-cache -f; sudo gtk-update-icon-cache -qf /usr/share/icons/OS-Mono
@@ -264,7 +275,8 @@ Never copy all of `image/rootfs` over `/`: most of it configures the image's own
 image does that this guide does not").
 
 Check either route: `command -v os-shell os-session os-desktop-session os-theme os-ctl`,
-`ls /etc/os/hypr/hyprland.lua /usr/share/os/themes /usr/lib/os/bin/os-passwd`, `sudo visudo -cq`.
+`ls /etc/os/hypr/hyprland.lua /usr/share/os/themes /usr/share/os/heartbeat.md /usr/lib/os/bin/os-passwd`,
+`sudo visudo -cq`, and `test ! -e /etc/os/image` (the image marker must not be there).
 
 ## 5. The look and the session
 
@@ -294,16 +306,17 @@ EOF
 
 **Optional system tweaks** (ask for each, after step 2 saved them):
 
-- File dialogs and secrets through the right portals in this session:
-  `sudo install -Dm644 image/rootfs/etc/xdg/xdg-desktop-portal/hyprland-portals.conf /etc/xdg/xdg-desktop-portal/hyprland-portals.conf`
-  (affects every Hyprland session on the machine).
 - NVIDIA laptops, power saving of an idle GPU:
   `sudo install -Dm644 image/rootfs/etc/modprobe.d/os-nvidia.conf /etc/modprobe.d/os-nvidia.conf`, then a reboot.
 - Services, only for packages chosen in step 3 and not enabled yet:
   `sudo systemctl enable --now ollama.service`, `bluetooth.service`, `power-profiles-daemon.service`,
   `cups.socket`. Never disable or replace one the user has.
-- The Claude Code notification hook (`image/rootfs/etc/claude-code/managed-settings.d/50-os-bell.json`) is
-  a system-wide Claude Code policy: install it to `/etc/claude-code/managed-settings.d/` only if the user asks.
+
+Installed by step 4 and worth telling the user: the portal choice for Hyprland sessions
+(`/etc/xdg/xdg-desktop-portal/hyprland-portals.conf`: GTK file dialogs, gnome-keyring secrets; it applies to
+every Hyprland session on the machine, and a user's own `~/.config/xdg-desktop-portal/` file wins over it)
+and the Claude Code bell hook (`/etc/claude-code/managed-settings.d/50-os-bell.json`, a Claude Code
+managed setting that runs `os-bell`; it does nothing where Claude Code is not installed).
 
 ## 6. First run
 
@@ -337,7 +350,7 @@ tail -n 20 ~/.local/state/os-desktop-session.log ~/.local/state/os/migrate.log
 | Black screen or back at login | `~/.local/state/os-shell.log`, `~/.local/state/os-desktop-session.log` | Session does not start when the backup failed (log says so). After two fast crashes it retries in software rendering; `cage` is the last fallback. |
 | "Hyprland 0.57 needed" / config errors | `pacman -Q hyprland`, `hyprctl configerrors` | Full `sudo pacman -Syu`; the Lua config cannot run on older Hyprland. |
 | NVIDIA: black screen, slow or software rendering | `os-session gpu`, `lsmod \| grep nvidia`, modeset `Y` | Install `nvidia-open`/`nvidia-open-dkms` and `nvidia-utils`, reboot. Pre-Turing cards stay in software rendering. |
-| File dialogs, screen sharing or screenshots fail | `systemctl --user status xdg-desktop-portal xdg-desktop-portal-hyprland` | Install `xdg-desktop-portal-hyprland xdg-desktop-portal-gtk`; optional portal file from step 5; log out and in. |
+| File dialogs, screen sharing or screenshots fail | `systemctl --user status xdg-desktop-portal xdg-desktop-portal-hyprland` | Install `xdg-desktop-portal-hyprland xdg-desktop-portal-gtk`; check `/etc/xdg/xdg-desktop-portal/hyprland-portals.conf` (step 5) and any `~/.config/xdg-desktop-portal/` file; log out and in. |
 | Agent does not answer | Settings › Agent; `command -v opencode` | Install the harness (step 3) and set a key or pick a free model. |
 
 ## 8. Uninstall and restore

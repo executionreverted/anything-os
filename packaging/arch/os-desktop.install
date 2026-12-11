@@ -22,9 +22,11 @@ post_install() {
     Start it: pick "OS (experimental)" in your display manager, or run os-desktop-session from a
     text console.
     Before its first start, each user's settings that the session may change (~/.config/hypr, gtk,
-    qt6ct, nvim, mpv, btop, ~/.bashrc, Firefox chrome files, ...) are copied to
-    ~/.config/os-backup-<date>/ (os-migrate; MANIFEST.txt lists them). Nothing is deleted.
-    See what would be saved: os-migrate --list
+    qt6ct, nvim, mpv, btop, starship, bat, lazygit, ~/.bashrc, Firefox chrome files, Obsidian vault
+    settings, ...) are copied to ~/.config/os-backup-<date>/ (os-migrate; MANIFEST.txt lists them).
+    Nothing is deleted. See what would be saved: os-migrate --list
+    The session writes only in home folders: never GRUB, /etc/fonts, Firefox policies or icons,
+    even with passwordless sudo. Its only system-wide files are this package's own.
     OS releases (os-update) are off on this install: updates come with the package.
 EOF
 }

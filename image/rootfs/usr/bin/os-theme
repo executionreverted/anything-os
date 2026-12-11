@@ -14,6 +14,7 @@
 #   os-theme keys                  the schema (KEY<TAB>TYPE<TAB>CONSTRAINT)
 #   os-theme system [--root DIR] [--user-file F] [--palette F]
 #                                  root only: fontconfig, Firefox policies, icon theme, GRUB, console
+#                                  (only on the OS image, or into --root DIR)
 #   os-theme auto                  login hook (/etc/profile.d/os-theme.sh): render only if inputs changed
 #
 #   os-theme render TARGET...      (hidden, for tests) run only the named user renderers (btop, firefox, nvim, obsidian, starship, bat, tools), print changed=N
@@ -34,8 +35,8 @@
 #                    ~/.config/btop/themes/os.theme (btop.conf: only its color_theme line, and only when still default)
 #                    ~/.config/nvim/{colors/os.lua,lua/lualine/themes/os.lua} (a colorscheme and its status line; init.lua /
 #                    init.vim are never touched; os-nvim-setup installs the default config, /usr/share/os/nvim)
-#                    Firefox profiles (~/.mozilla/firefox, ~/.config/mozilla/firefox; os.default is pre-created when
-#                    there is no profiles.ini): chrome/userChrome.css, chrome/userContent.css and user.js each get ONE
+#                    Firefox profiles (~/.mozilla/firefox, ~/.config/mozilla/firefox; on the OS image os.default is
+#                    pre-created when there is no profiles.ini): chrome/userChrome.css, chrome/userContent.css and user.js each get ONE
 #                    block between ">>> os-theme:generated" and "<<< os-theme:generated" lines, appended at the end;
 #                    everything outside the block is the user's and is never touched
 #                    Obsidian vault ($OS_NOTES_VAULT, else the open vault in ~/.config/obsidian/obsidian.json, else ~/Notes;
@@ -49,6 +50,8 @@
 #                    Hyprland reads the theme files itself (/etc/os/hypr/hyprland.lua).
 #   system (root):   /etc/fonts/local.conf, /etc/firefox/policies/policies.json,
 #                    /usr/share/icons/OS-Mono, /boot/grub/themes/os, /etc/default/grub.d/os-theme.cfg
+#                    Only on the OS image (on_image). On an existing system with the os-desktop package these are
+#                    never written, whatever sudo allows: the look stays in the home folder.
 #   app icons:       os-icons restyles every app icon into OS-Mono (system render, apply, login)
 # A generated file carries the marker "os-theme:generated"; a file without it is never overwritten.
 # Exit codes: 0 ok, 1 runtime error, 2 usage/validation error.
@@ -66,9 +69,13 @@ SYS_STAMP=/var/lib/os/theme.hash
 MARK="os-theme:generated"
 SELF=$(readlink -f "${BASH_SOURCE[0]}")
 ROOT=""
+# The OS image carries this file (image/rootfs/etc/os/image); the os-desktop package never installs it.
+# OS_IMAGE_MARKER=FILE stands in for it (tests).
+IMAGE_MARKER=${OS_IMAGE_MARKER:-/etc/os/image}
+on_image() { [ -f "$IMAGE_MARKER" ]; }
 
 die() { echo "error: $*" >&2; exit "${2:-1}"; }
-usage() { sed -n '7,17p' "$SELF" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '7,18p' "$SELF" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
 # ---------------------------------------------------------------- schema
 # key|type|constraint   types: color, int (min:max), font, gtk, icon, cursor,
@@ -1847,7 +1854,8 @@ firefox_profiles() {
 # The block comes last and every selector is :where() (zero specificity) with !important values, so any
 # rule of the user's wins over ours. A static theme add-on is not possible: release Firefox refuses unsigned ones.
 render_firefox_user() {
-  if [ ! -e "$HOME/.mozilla/firefox/profiles.ini" ] && [ ! -e "$CFG/mozilla/firefox/profiles.ini" ] \
+  # Only on the image: elsewhere a Firefox that never ran is left to make its own profile.
+  if on_image && [ ! -e "$HOME/.mozilla/firefox/profiles.ini" ] && [ ! -e "$CFG/mozilla/firefox/profiles.ini" ] \
      && { command -v firefox >/dev/null || [ -n "${OS_THEME_FIREFOX:-}" ]; }; then
     # The first Firefox start adopts an existing default profile nobody else claimed.
     mkdir -p "$HOME/.mozilla/firefox/os.default" && printf '[General]\nStartWithLastProfile=1\nVersion=2\n\n[Profile0]\nName=default\nIsRelative=1\nPath=os.default\nDefault=1\n' \
@@ -2279,13 +2287,16 @@ reload_live() {
 
 input_hash() { { cat "$DEFAULTS" "$@" "$SELF" 2>/dev/null; printf '%s' "$PALETTE_TEXT"; } | sha256sum | cut -c1-16; }
 
-# Applies everything: user targets always; system targets when passwordless sudo (or root) is available.
+# Applies everything: user targets always; system targets on the OS image when passwordless sudo (or root) is
+# available.
 apply_all() {
   load
   render_user
   mkdir -p "$STATE" && input_hash "$USER_FILE" > "$STATE/theme.hash"
   local sys="skipped"
-  if [ "$(id -u)" = 0 ]; then
+  if ! on_image; then
+    :
+  elif [ "$(id -u)" = 0 ]; then
     render_system && sys=ok
   elif sudo -n true 2>/dev/null; then
     sudo -n bash "$SELF" system --user-file "$USER_FILE" --palette "$PALETTE_FILE" >/dev/null 2>&1 && sys=ok || sys=failed
@@ -2367,6 +2378,7 @@ case $cmd in
         *) die "unknown option $1" 2 ;;
       esac
     done
+    [ -n "$ROOT" ] || on_image || die "not the OS image ($IMAGE_MARKER is missing): system files are left alone"
     [ -n "$ROOT" ] || [ "$(id -u)" = 0 ] || die "system targets need root (sudo os-theme system)"
     [ -n "$ufile" ] && [ ! -r "$ufile" ] && ufile=""
     if [ -n "$ufile" ]; then load "$ufile"; else load /dev/null; fi
@@ -2403,7 +2415,8 @@ case $cmd in
       echo "user: changed=${#CHANGED[@]}"
     fi
     mkdir -p "$STATE"
-    if sudo -n true 2>/dev/null; then
+    # System targets only on the image: on a package install passwordless sudo must not reach GRUB or /etc.
+    if on_image && sudo -n true 2>/dev/null; then
       if [ "$(cat "$SYS_STAMP" 2>/dev/null)" != "$(input_hash "$USER_FILE" 2>/dev/null)" ]; then
         render_palette
         (sudo -n bash "$SELF" system --user-file "$USER_FILE" --palette "$PALETTE_FILE" >> "$STATE/theme.log" 2>&1 &)

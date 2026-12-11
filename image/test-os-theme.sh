@@ -13,6 +13,12 @@ unset OS_THEME_PALETTE
 FAILS=0
 TMPS=()
 trap 'rm -rf "${TMPS[@]}"' EXIT
+# The image marker (/etc/os/image): absent by default, as on a package install, whatever the host has.
+# image_on / image_off switch it for the cases that differ.
+MARKS=$(mktemp -d); TMPS+=("$MARKS")
+image_on()  { : > "$MARKS/image"; export OS_IMAGE_MARKER=$MARKS/image; }
+image_off() { export OS_IMAGE_MARKER=$MARKS/none; }
+image_off
 
 ok()   { echo "PASS: $1"; }
 bad()  { echo "FAIL: $1"; FAILS=$((FAILS + 1)); }
@@ -256,8 +262,9 @@ OS_NVIM_SHARE=$T/share bash "$SETUP" >/dev/null
 check "nvim setup: the plugin copies (lazy/) are not copied into the config" test ! -e "$XDG_CONFIG_HOME/nvim/lazy"
 check "nvim setup: the login hook runs it" grep -q 'bash /usr/bin/os-nvim-setup' "$HERE/rootfs/etc/profile.d/os-nvim.sh"
 
-# ---- firefox: fresh HOME
+# ---- firefox: fresh HOME on the image
 fresh
+image_on
 out=$(run firefox)
 P=$HOME/.mozilla/firefox/os.default
 check "firefox: profiles.ini created" grep -qx 'Path=os.default' "$HOME/.mozilla/firefox/profiles.ini"
@@ -273,6 +280,7 @@ check "firefox: second run changed=0" test "$(run firefox)" = "changed=0"
 sum1=$(cat "$P/chrome/userChrome.css" "$P/chrome/userContent.css" "$P/user.js" | sha256sum)
 run firefox >/dev/null
 check "firefox: files identical after second run" test "$sum1" = "$(cat "$P/chrome/userChrome.css" "$P/chrome/userContent.css" "$P/user.js" | sha256sum)"
+image_off
 
 # ---- firefox: existing profiles.ini is never modified; user CSS kept byte-for-byte
 fresh
@@ -326,6 +334,36 @@ printf '[Profile0]\nName=x\nIsRelative=1\nPath=x.def\nDefault=1\n' > "$XDG_CONFI
 run firefox >/dev/null
 check "firefox: XDG profile themed" test -s "$XDG_CONFIG_HOME/mozilla/firefox/x.def/chrome/userChrome.css"
 check "firefox: no ~/.mozilla profiles.ini invented when XDG one exists" test ! -e "$HOME/.mozilla/firefox/profiles.ini"
+
+# ---- package install (no image marker): no Firefox profile invented, no system targets, whatever sudo allows
+fresh
+out=$(run firefox)
+check "package: Firefox never ran, no profiles.ini made" test ! -e "$HOME/.mozilla/firefox/profiles.ini"
+check "package: Firefox never ran, no os.default made" test ! -e "$HOME/.mozilla/firefox/os.default"
+check "package: firefox render changed=0" test "$out" = "changed=0"
+# A sudo that would let anything through (sudo -n true succeeds) and logs every call.
+FAKE=$T/fakebin; mkdir -p "$FAKE"
+printf '#!/bin/sh\necho "$*" >> "%s/sudo.log"\nexit 0\n' "$T" > "$FAKE/sudo"
+printf '#!/bin/sh\nexit 0\n' > "$FAKE/os-icons"
+chmod 755 "$FAKE/sudo" "$FAKE/os-icons"
+sys_env() { env -u DBUS_SESSION_BUS_ADDRESS -u WAYLAND_DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE \
+  PATH="$FAKE:$PATH" XDG_RUNTIME_DIR="$T/run" TMPDIR="$T" "$@"; }
+mkdir -p "$T/run"
+sys_env bash "$BIN" auto >/dev/null 2>&1
+check "package: auto with passwordless sudo calls no sudo" test ! -e "$T/sudo.log"
+out=$(sys_env bash "$BIN" apply 2>/dev/null)
+check "package: apply reports system=skipped" grep -qx 'system=skipped' <<<"$out"
+check "package: apply with passwordless sudo calls no sudo" test ! -e "$T/sudo.log"
+check "package: user targets still rendered" test -s "$XDG_CONFIG_HOME/gtk-3.0/gtk.css"
+out=$(bash "$BIN" system 2>&1); rc=$?
+check "package: system refuses without the marker" test "$rc" != 0
+check "package: system names the marker" grep -q 'not the OS image' <<<"$out"
+image_on
+rm -f "$HOME/.local/state/os/theme.hash"
+sys_env bash "$BIN" auto >/dev/null 2>&1
+for _ in $(seq 30); do grep -qs 'system --user-file' "$T/sudo.log" && break; sleep 0.1; done   # started in the background
+check "image: auto runs the system render through sudo" grep -q 'system --user-file' "$T/sudo.log"
+image_off
 
 # ---- obsidian: fresh HOME creates ~/Notes, registers it, themes it
 unset OS_NOTES_VAULT

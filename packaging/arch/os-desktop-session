@@ -4,7 +4,10 @@
 # 1. os-migrate backs up what the session may change (once per user; the session does not start when
 #    the backup fails),
 # 2. os-theme renders the OS look for this user (the image does this from /etc/profile.d at every login;
-#    the package does it only here, so other desktops on this machine are left alone),
+#    the package does it only here, so other desktops on this machine are left alone). It writes only in
+#    the home folder: system files (GRUB theme, /etc/fonts, Firefox policies, icons) are written only on the
+#    OS image, which has /etc/os/image; this package never installs that file, so even passwordless sudo
+#    changes nothing outside ~,
 # 3. os-nvim-setup gives a user without a Neovim config the OS's (once),
 # 4. os-session runs Hyprland and the shell.
 set -u
