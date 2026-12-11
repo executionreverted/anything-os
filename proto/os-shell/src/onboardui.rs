@@ -482,6 +482,8 @@ impl Shell {
         }
         self.apply_theme_palette();
         onboard::mark_done(&onboard::state_dir());
+        // Home's starter, now that the language is chosen (a desktop in use before gets nothing).
+        crate::starter::seed_home(crate::os_mcp_path(), if i18n::lang() == i18n::Lang::Tr { "tr" } else { "en" });
         self.onboard.open = false;
         self.onboard.key.clear();
         log::info!("[onboard] done (skipped: {skipped})");

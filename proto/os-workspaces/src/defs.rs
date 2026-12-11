@@ -957,7 +957,9 @@ pub fn parse_def(stem: &str, text: &str, allow: &Allowlist) -> Result<Def, Vec<S
 
 /// `[[tiles.seed]]`: catalog tiles (os-mcp `tile_catalog` ids) placed once when the definition is
 /// accepted; os-mcp checks the entry and its params when it places them. Each becomes
-/// `{entry, id, params?, size?}`, the id `ws-<name>-<entry>` unless one with that prefix is given.
+/// `{entry, id, params?, size?, cell?, fresh?}`, the id `ws-<name>-<entry>` unless one with that prefix is given.
+/// `fresh = true`: the tile is part of a fresh install's desktop (Home's starter): os-mcp places it once
+/// setup is done, in the language setup chose, and never on a desktop that was in use before.
 fn parse_seed(stem: &str, item: Option<&toml::Value>, errs: &mut Vec<String>) -> Vec<Value> {
     let list = match item {
         None => return Vec::new(),
@@ -978,7 +980,7 @@ fn parse_seed(stem: &str, item: Option<&toml::Value>, errs: &mut Vec<String>) ->
             errs.push("tiles.seed must be [[tiles.seed]] tables".into());
             continue;
         };
-        if let Some(k) = t.keys().find(|k| !["entry", "params", "size", "id"].contains(&k.as_str())) {
+        if let Some(k) = t.keys().find(|k| !["entry", "params", "size", "id", "fresh", "cell"].contains(&k.as_str())) {
             errs.push(format!("tiles.seed: unknown key {k}"));
             continue;
         }
@@ -1020,6 +1022,25 @@ fn parse_seed(stem: &str, item: Option<&toml::Value>, errs: &mut Vec<String>) ->
             }
             Some(_) => {
                 errs.push("tiles.seed.params must be a table".into());
+                continue;
+            }
+        }
+        // `cell = [col, row]`: where it goes on the workspace's grid (6 columns) when nothing is there yet.
+        match t.get("cell").map(|c| c.as_array().map(|a| a.iter().map(toml::Value::as_integer).collect::<Vec<_>>())) {
+            None => {}
+            Some(Some(a)) if matches!(a.as_slice(), [Some(c), Some(r)] if (0..6).contains(c) && (0..100).contains(r)) => {
+                v["cell"] = json!([a[0], a[1]]);
+            }
+            Some(_) => {
+                errs.push("tiles.seed.cell is [col, row]: col 0-5, row 0-99".into());
+                continue;
+            }
+        }
+        match t.get("fresh") {
+            None | Some(toml::Value::Boolean(false)) => {}
+            Some(toml::Value::Boolean(true)) => v["fresh"] = json!(true),
+            Some(_) => {
+                errs.push("tiles.seed.fresh must be true or false".into());
                 continue;
             }
         }
@@ -1474,5 +1495,32 @@ params = { repo = "rust-lang/rust" }
         assert!(parse_def("dev", &format!("index = 4\n{many}"), &allow()).is_err(), "at most {SEED_MAX}");
         let long = format!("[[tiles.seed]]\nentry = \"notepad\"\nparams = {{ note = \"{}\" }}\n", "x".repeat(SEED_PARAMS_MAX));
         assert!(parse_def("dev", &format!("index = 4\n{long}"), &allow()).is_err(), "params are small");
+        assert!(bad("entry = \"coding-agents\"", "entry = \"coding-agents\"\nfresh = \"yes\""), "fresh is a flag");
+        assert!(bad("entry = \"coding-agents\"", "entry = \"coding-agents\"\ncell = [6, 0]"), "six columns");
+        assert!(bad("entry = \"coding-agents\"", "entry = \"coding-agents\"\ncell = [1]"), "a column and a row");
+    }
+
+    #[test]
+    fn a_fresh_seed_carries_its_flag() {
+        let toml = "index = 4\n[[tiles.seed]]\nentry = \"clock\"\nfresh = true\ncell = [2, 0]\n[[tiles.seed]]\nentry = \"cpu\"\nfresh = false\n";
+        let d = parse_def("dev", toml, &allow()).unwrap();
+        assert_eq!(d.sens.seed[0], json!({ "entry": "clock", "id": "ws-dev-clock", "cell": [2, 0], "fresh": true }));
+        assert_eq!(d.sens.seed[1], json!({ "entry": "cpu", "id": "ws-dev-cpu" }), "false is the default and left out");
+    }
+
+    /// The image's Home: a fixed starter (clock, CPU, the welcome note, the guide) placed on a fresh
+    /// install only, no todo tile, nothing composed by the agent.
+    #[test]
+    fn the_shipped_home_starts_with_its_fixed_starter() {
+        let root = include_str!("../../../image/rootfs/etc/os/workspaces/work.toml");
+        let d = parse_def("work", root, &allow()).unwrap();
+        assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+        assert_eq!(d.policy, Policy::Fixed, "the agent does not compose Home");
+        assert!(d.sens.fixed.is_empty() && !d.sens.local.iter().any(|l| l == "todo"), "no todo tile");
+        let ids: Vec<&str> = d.sens.seed.iter().filter_map(|s| s["id"].as_str()).collect();
+        assert_eq!(ids, ["ws-work-clock", "ws-work-cpu", "ws-work-welcome", "ws-work-guide"]);
+        assert!(d.sens.seed.iter().all(|s| s["fresh"] == true), "only a fresh install gets them");
+        let cells: Vec<&Value> = d.sens.seed.iter().map(|s| &s["cell"]).collect();
+        assert_eq!(cells, [&json!([0, 0]), &json!([2, 0]), &json!([0, 1]), &json!([0, 3])], "clock and CPU, the note under them, the dot under it");
     }
 }

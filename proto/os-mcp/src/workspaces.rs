@@ -849,10 +849,32 @@ fn seeded_path() -> PathBuf {
     state_dir().join("seeded.json")
 }
 
+/// Setup's marker (os-shell onboard.rs): setup finished or was skipped, or the shell found a home in use
+/// before and never opened it.
+fn setup_done() -> bool {
+    home_dir().join(".local/state/os/onboarded").is_file()
+}
+
+/// Whether workspace `ws` starts fresh: nothing in ~/artifacts but the layout files (`.…`), tiles of other
+/// workspaces (setup's starters, `ws-<other>-…`) and this workspace's own seeds (`own`). A tile the user
+/// or the agent made, or an older tile of this workspace (Home's todo), means the desktop was in use.
+fn starts_fresh(ws: &str, own: &[&str]) -> bool {
+    let prefix = format!("ws-{ws}-");
+    let Ok(dir) = std::fs::read_dir(crate::paths::artifacts_dir()) else { return true };
+    !dir.flatten().any(|e| {
+        let name = e.file_name().to_string_lossy().to_string();
+        !name.starts_with('.') && (!name.starts_with("ws-") || name.starts_with(&prefix)) && !own.contains(&name.as_str())
+    })
+}
+
 /// `os-mcp seed-tiles --defs <defs.json>`: places every `tiles.seed` entry of the (confirmed) definitions
 /// that was never placed: the catalog entry through tile_kit's own path, on its workspace. os-ws runs
 /// it in the background after a sync changed defs.json (a source is tried once per tile, which may take
-/// seconds). Returns what it placed and what failed.
+/// seconds); the shell runs it when setup ends. Returns what it placed and what failed.
+///
+/// A `fresh` entry (Home's starter) waits for setup to end, so it is placed in the language setup chose
+/// (the run that skips it does not record it); then it is placed only on a fresh desktop
+/// ([`starts_fresh`]): an install in use before records it as done without placing it.
 pub fn seed_tiles(defs_path: &str) -> Result<String, String> {
     let defs = read_defs(Path::new(defs_path));
     let list = defs["workspaces"].as_array().ok_or("defs.json has no workspaces")?;
@@ -862,27 +884,38 @@ pub fn seed_tiles(defs_path: &str) -> Result<String, String> {
         ledger = json!({});
     }
     let (mut placed, mut failed) = (Vec::new(), Vec::new());
+    let setup = setup_done();
     for w in list {
         let Some(ws) = w["name"].as_str() else { continue };
-        for s in w["tiles"]["seed"].as_array().into_iter().flatten() {
+        let seeds = w["tiles"]["seed"].as_array().map_or(&[][..], Vec::as_slice);
+        let own: Vec<&str> = seeds.iter().filter_map(|s| s["id"].as_str()).collect();
+        // Decided once, before this run places anything.
+        let fresh = setup && starts_fresh(ws, &own);
+        for s in seeds {
             let Some(id) = s["id"].as_str().filter(|id| id.starts_with(&format!("ws-{ws}-")) && artifact::slug_ok(id)) else { continue };
             let done = ledger[ws].as_array().is_some_and(|a| a.iter().any(|x| x == id));
             if done {
                 continue;
             }
-            if artifact::read_view(id).is_none() {
+            let starter = s["fresh"] == true;
+            if starter && !setup {
+                continue;
+            }
+            if artifact::read_view(id).is_none() && (fresh || !starter) {
                 let mut call = json!({ "entry": s["entry"], "id": id, "workspace": ws });
-                for k in ["params", "size"] {
+                for k in ["params", "size", "cell"] {
                     if let Some(v) = s.get(k).filter(|v| !v.is_null()) {
                         call[k] = v.clone();
                     }
                 }
-                match crate::kits::prepare(&call).and_then(crate::tiles::place) {
+                // At its cell, when the workspace gives one (a fresh Home's starter is laid out so).
+                match crate::kits::prepare(&call).and_then(crate::tiles::place_at_cell) {
                     Ok(_) => placed.push(id.to_string()),
                     Err(e) => failed.push(format!("{id}: {e}")),
                 }
             }
-            // Placed, there already, or failed for good (the entry or its params): never again.
+            // Placed, there already, not for a desktop in use, or failed for good (the entry or its
+            // params): never again.
             if !ledger[ws].is_array() {
                 ledger[ws] = json!([]);
             }
@@ -898,19 +931,29 @@ pub fn seed_tiles(defs_path: &str) -> Result<String, String> {
     Ok(out)
 }
 
-/// One seeder at a time (two syncs in a row may each start one); a lock older than a minute is stale.
+/// One seeder at a time (two syncs in a row may each start one, setup's end another); a lock older than a
+/// minute is stale. A second seeder waits for the first (up to 30 s), then reads the ledger it left: the
+/// run setup's end starts must not be lost to the daemon's.
 struct SeedLock(PathBuf);
 
 impl SeedLock {
     fn take() -> Result<SeedLock, String> {
         let path = state_dir().join("seed.lock");
         let _ = std::fs::create_dir_all(state_dir());
-        let stale = std::fs::metadata(&path).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|d| d.as_secs() > 60);
-        if stale {
-            let _ = std::fs::remove_file(&path);
+        let start = std::time::Instant::now();
+        loop {
+            let stale = std::fs::metadata(&path).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|d| d.as_secs() > 60);
+            if stale {
+                let _ = std::fs::remove_file(&path);
+            }
+            if std::fs::OpenOptions::new().write(true).create_new(true).open(&path).is_ok() {
+                return Ok(SeedLock(path));
+            }
+            if start.elapsed() > std::time::Duration::from_secs(30) {
+                return Err("another seed-tiles is running".into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
         }
-        std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(|_| "another seed-tiles is running".to_string())?;
-        Ok(SeedLock(path))
     }
 }
 
@@ -1120,6 +1163,34 @@ mod tests {
         assert!(seed_tiles(path.to_str().unwrap()).unwrap().starts_with("0 seeded"));
         assert!(artifact::read_view("ws-dev-launch").is_none());
         assert!(!state.join("seed.lock").exists(), "the lock is released");
+
+        // Home's starter (`fresh`): nothing before setup ends, and the run that skips it records nothing.
+        let home_defs = json!({ "workspaces": [{ "name": "work", "index": 1, "tiles": { "policy": "fixed", "seed": [
+            { "entry": "clock", "id": "ws-work-clock", "size": "2x1", "fresh": true },
+            { "entry": "guide", "id": "ws-work-guide", "cell": [0, 3], "fresh": true }
+        ] } }] });
+        std::fs::write(&path, home_defs.to_string()).unwrap();
+        assert!(seed_tiles(path.to_str().unwrap()).unwrap().starts_with("0 seeded"));
+        assert!(read_defs(&seeded_path())["work"].is_null(), "not recorded: setup's end places it");
+        // Setup is done; the other workspaces' tiles (dev's) and the layout files are not prior use.
+        std::fs::create_dir_all(root.join("home/.local/state/os")).unwrap();
+        std::fs::write(root.join("home/.local/state/os/onboarded"), "now\n").unwrap();
+        std::fs::write(root.join("artifacts/.layout.json"), "{}").unwrap();
+        assert!(seed_tiles(path.to_str().unwrap()).unwrap().starts_with("2 seeded"));
+        assert_eq!(artifact::read_view("ws-work-guide").unwrap()["workspace"], "work");
+        // A seed's cell is where the workspace, never drawn yet, starts it.
+        let layout = read_defs(&artifact::layout_path());
+        assert_eq!(layout["cells"]["work"]["ws-work-guide"].as_array().map(|c| (c[0].clone(), c[1].clone())), Some((json!(0), json!(3))), "{layout}");
+        // An install in use before (an older Home's todo tile): recorded, never placed.
+        let _ = std::fs::remove_file(&seeded_path());
+        for id in ["ws-work-clock", "ws-work-guide"] {
+            let _ = std::fs::remove_dir_all(artifact::dir(id));
+        }
+        std::fs::create_dir_all(root.join("artifacts/ws-work-todo")).unwrap();
+        assert!(seed_tiles(path.to_str().unwrap()).unwrap().starts_with("0 seeded"));
+        assert_eq!(read_defs(&seeded_path())["work"], json!(["ws-work-clock", "ws-work-guide"]));
+        let _ = std::fs::remove_dir_all(root.join("artifacts/ws-work-todo"));
+        assert!(seed_tiles(path.to_str().unwrap()).unwrap().starts_with("0 seeded"), "never later either");
         for (k, v) in old {
             match v {
                 Some(v) => std::env::set_var(k, v),

@@ -52,7 +52,48 @@ pub const KITS: &[Kit] = &[
         build: photos,
     },
     Kit { id: "picture", about: "one picture the user picks (file under ~/Pictures or ~/Documents)", params: &[p("file", P::Text), p("fit", P::Choice(FITS)), p("tone", P::Choice(TONES))], sizes: PHOTO_SIZES, build: picture },
+    Kit { id: "welcome", about: "hello and the first steps on this OS (Home's starter note)", params: &[], sizes: &["4x2"], build: welcome },
+    Kit { id: "guide", about: "the dot mark; a click opens the offline guide", params: &[], sizes: &["2x1"], build: guide },
 ];
+
+// ---------------------------------------------------------------------------------------------
+// Welcome and guide: Home's starter on a fresh install (work.toml `[[tiles.seed]]`, placed once after
+// setup, in its language). The note says hello and the first steps, the keys as binds.lua has them; the
+// dot mark under it opens the offline guide (image/rootfs/usr/share/os/guide).
+// ---------------------------------------------------------------------------------------------
+
+/// The OS's mark, a solid round dot (image/rootfs/usr/share/os/images).
+pub(crate) const DOT_IMAGE: &str = "/usr/share/os/images/dot.png";
+/// The offline guide (os-genui action.rs `GUIDE`: the one local page xdg-open may open).
+pub(crate) const GUIDE_URL: &str = "file:///usr/share/os/guide/index.html";
+
+const WELCOME_EN: &str = "Hello. Say what you need and the desktop builds it.";
+const WELCOME_TR: &str = "Merhaba. Ne istediğini söyle, masaüstü kursun.";
+
+/// The first steps: (what, English; what, Turkish; how, English; how, Turkish).
+const FIRST_STEPS: &[(&str, &str, &str, &str)] = &[
+    ("Ask", "Sor", "The orb in the dock, or Super+A then Esc", "Dock'taki küre ya da Super+A, sonra Esc"),
+    ("New workspace", "Yeni çalışma alanı", "Alt+W, then + and one sentence", "Alt+W, sonra + ve tek cümle"),
+    ("Windows", "Pencereler", "Alt+Tab", "Alt+Tab"),
+    ("Every key", "Tüm tuşlar", "Super+/", "Super+/"),
+    ("Settings", "Ayarlar", "Super+,", "Super+,"),
+    ("Stuck", "Takıldın mı", "Click the dot for the guide", "Rehber için noktaya tıkla"),
+    ("This note", "Bu not", "Right-click > Move to attic", "Sağ tık > Çatıya taşı"),
+];
+
+fn welcome(cx: &Cx) -> Result<Value, String> {
+    let steps: Vec<Value> = FIRST_STEPS.iter().map(|(k, ktr, v, vtr)| json!({ "key": cx.t(k, ktr), "value": cx.t(v, vtr) })).collect();
+    let spec = col(vec![
+        el("Text", json!({ "key": "hello", "text": cx.t(WELCOME_EN, WELCOME_TR) })),
+        el("KeyValue", json!({ "key": "steps", "items": steps })),
+    ]);
+    Ok(json!({ "title": cx.t("Welcome", "Hoş geldin"), "spec": spec }))
+}
+
+fn guide(cx: &Cx) -> Result<Value, String> {
+    let dot = el("Image", json!({ "key": "dot", "src": DOT_IMAGE, "fit": "contain", "run": ["xdg-open", GUIDE_URL], "label": cx.t("Open the guide", "Rehberi aç") }));
+    Ok(json!({ "title": cx.t("Guide", "Rehber"), "spec": dot }))
+}
 
 /// The widgets whose source is a shell command (composing a workspace allows url sources only).
 pub const COMMAND_KITS: &[&str] = &["progress", "moon", "ring", "volume", "zones", "uptime", "network", "processes", "brightness", "mic", "folder", "dateinfo", "load", "photos", "diskuse"];
@@ -1003,6 +1044,20 @@ mod tests {
 
     fn expand(kit: &str, params: serde_json::Value, size: &str) -> Result<serde_json::Value, String> {
         expand_in(find(kit).unwrap(), Some(&params), size, false).map(|e| e.args)
+    }
+
+    /// Home's starter: the note in the UI language, the dot opening the guide (an allowed run).
+    #[test]
+    fn the_welcome_note_and_the_guide_dot() {
+        let en = expand_in(find("welcome").unwrap(), None, "", false).unwrap().args;
+        let tr = expand_in(find("welcome").unwrap(), None, "", true).unwrap().args;
+        assert_eq!((en["size"].as_str(), en["title"].as_str(), tr["title"].as_str()), (Some("4x2"), Some("Welcome"), Some("Hoş geldin")));
+        for key in ["Super+A", "Alt+W", "Alt+Tab", "Super+/", "Super+,"] {
+            assert!(super::FIRST_STEPS.iter().any(|s| s.2.contains(key) && s.3.contains(key)), "{key}");
+        }
+        let g = expand("guide", json!({}), "2x1").unwrap();
+        assert_eq!(g["spec"]["props"]["src"], super::DOT_IMAGE);
+        assert_eq!(g["spec"]["props"]["run"], json!(["xdg-open", super::GUIDE_URL]));
     }
 
     #[test]

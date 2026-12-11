@@ -609,6 +609,25 @@ pub(crate) fn apply(plan: &Plan, home: &Path, mcp: &Path) -> Result<Made, String
     Ok(Made { workspaces: plan.workspaces.iter().map(|w| w.label.clone()).collect(), tiles, rule })
 }
 
+/// Home's starter (work.toml's `fresh` seeds: clock, CPU, the welcome note, the guide) waits for setup:
+/// when setup ends, os-mcp places it in the language setup chose (`lang`), and only on a fresh desktop.
+/// Off the UI thread; os-mcp keeps its own ledger, so running it again places nothing twice.
+pub(crate) fn seed_home(mcp: std::path::PathBuf, lang: &'static str) {
+    std::thread::spawn(move || {
+        let out = std::process::Command::new(&mcp)
+            .args(["seed-tiles", "--defs"])
+            .arg(os_wsfiles::defs_json_path())
+            .env("OS_LANG", lang)
+            .stdin(std::process::Stdio::null())
+            .output();
+        match out {
+            Ok(o) if o.status.success() => log::info!("[onboard] {}", String::from_utf8_lossy(&o.stdout).trim().replace('\n', "; ")),
+            Ok(o) => log::warn!("[onboard] os-mcp seed-tiles: {}", String::from_utf8_lossy(&o.stderr).trim()),
+            Err(e) => log::warn!("[onboard] os-mcp seed-tiles: {e}"),
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

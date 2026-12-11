@@ -953,13 +953,20 @@ pub(crate) fn place(p: Prepared) -> Result<String, String> {
 
 /// `place`, then the cell the agent asked for, then the desktop map (render_ui, tile_kit).
 pub(crate) fn place_with_map(p: Prepared) -> Result<String, String> {
-    let (id, view, cell) = (p.id.clone(), p.view.clone(), p.cell);
-    let mut text = place(p)?;
-    if let Some(cell) = cell {
-        text = format!("{text}
-{}", layout::put(&id, &view, cell)?);
-    }
+    let (id, view) = (p.id.clone(), p.view.clone());
+    let text = place_at_cell(p)?;
     Ok(with_map(text, &id, Some(&view)))
+}
+
+/// `place`, then the cell asked for (a workspace's seed, the agent's `cell`).
+pub(crate) fn place_at_cell(p: Prepared) -> Result<String, String> {
+    let (id, view, cell) = (p.id.clone(), p.view.clone(), p.cell);
+    let text = place(p)?;
+    match cell {
+        Some(cell) => Ok(format!("{text}
+{}", layout::put(&id, &view, cell)?)),
+        None => Ok(text),
+    }
 }
 
 /// Writes a validated tile with the history note `note`; `head` replaces the first line of the result

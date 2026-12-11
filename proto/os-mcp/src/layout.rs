@@ -132,10 +132,12 @@ pub fn put(id: &str, view: &Value, (col, row): (u32, u32)) -> Result<String, Str
     let mut layout = read_json(&path).unwrap_or_else(|| json!({}));
     let stored = match stored_cells(&layout, &ws_key) {
         Some(s) => s,
-        // The shell stores a workspace's cells the first time it draws it: until then, what it drew.
+        // The shell stores a workspace's cells the first time it draws it: until then, what it drew. A
+        // workspace never drawn starts with this cell (a fresh Home's starter is laid out so); its other
+        // tiles take the first free holes when it is drawn.
         None => match desk.filter(|d| d.workspace == ws) {
             Some(d) => d.stored,
-            None => return Ok("The tile goes to the first free hole: its workspace has not been on screen yet.".into()),
+            None => HashMap::new(),
         },
     };
     let size = size_of(&layout["sizes"][id]).or_else(|| size_of(&view["size"])).unwrap_or((2, 1));

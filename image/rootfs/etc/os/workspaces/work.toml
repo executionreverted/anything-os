@@ -6,8 +6,8 @@ index = 1
 label = { en = "Home", tr = "Ev" }
 icon = "dot"
 hue = "stone"
-type = "tiles"                 # a tile board: the agent composes it; its [[apps]] wait for type = "apps"
-brief = "Home: my main desktop. My everyday tiles live here: my todo list and recent projects, a terminal at hand."
+type = "tiles"                 # a tile board; its [[apps]] wait for type = "apps"
+brief = "Home: my main desktop. It starts with a clock, the CPU load, a welcome note and the guide; the tiles I add live here, a terminal at hand."
 compose = "on_entry"
 refresh_ttl = "daily"          # live tiles cover changes during the day
 background_refresh = false
@@ -30,17 +30,35 @@ slot = "main"
 relaunch = "once_per_day"
 
 [tiles]
-policy = "agent"                # the agent composes about compose_hint tiles (default 4); you add as many as you like
+policy = "fixed"                # the same starter on every fresh install; the agent adds tiles when you ask
 show_global = true              # Home is the main desktop: the tiles that belong to no workspace show here
 web = false
-local = ["todo", "projects"]
-hints = ["my todo list from ~/todo.md", "recent projects (git folders) with last change", "build or test status only if a project was found"]
 
-[[tiles.fixed]]
-id = "ws-work-todo"
-kind = "file"                  # live tile showing ~/todo.md (needs the os-mcp `file` source, docs 10.3)
-path = "~/todo.md"
-size = "2x2"
+# The starter: catalog tiles placed once, after setup, in the language setup chose. `fresh`: only on a
+# fresh install; a desktop that was in use before keeps what it has (an older Home's todo tile stays).
+# They are ordinary tiles: right-click > Move to attic removes one for good, and the catalog (Super+T)
+# has each of them again. `cell = [col, row]`: clock and CPU on top, the note under them, the dot under it.
+[[tiles.seed]]
+entry = "clock"
+cell = [0, 0]
+size = "2x1"
+fresh = true
+
+[[tiles.seed]]
+entry = "cpu"
+cell = [2, 0]
+size = "2x1"
+fresh = true
+
+[[tiles.seed]]
+entry = "welcome"
+cell = [0, 1]
+fresh = true
+
+[[tiles.seed]]
+entry = "guide"
+cell = [0, 3]
+fresh = true
 
 [habits]
 learn = true

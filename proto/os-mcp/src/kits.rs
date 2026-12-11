@@ -1007,7 +1007,9 @@ fn schema() -> Value {
 /// render_ui arguments for a kit call (tile_kit's, or a render_many tile with `kit`), and the tag the
 /// view keeps ({id, params}).
 pub fn to_args(call: &Value) -> Result<(Value, Value, Vec<String>), String> {
-    // A catalog entry is its kit call: its kit, params (the given ones on top), size and plate.
+    // A catalog entry is its kit call: its kit, params (the given ones on top), size and plate. Its words
+    // follow the UI language, as its other sizes' views (catalog::entry_call) and its preview do.
+    let localized = opt(call, "entry").is_some() && crate::paths::ui_lang() == "tr";
     let (call, mut notes) = match opt(call, "entry") {
         Some(_) => crate::catalog::entry_call(call)?,
         None => (call.clone(), Vec::new()),
@@ -1023,7 +1025,7 @@ pub fn to_args(call: &Value) -> Result<(Value, Value, Vec<String>), String> {
     if arg(call, "kit") != kit.id {
         notes.push(format!("kit {}->{}", arg(call, "kit"), kit.id));
     }
-    let e = expand(kit, opt(call, "params"), arg(call, "size"))?;
+    let e = expand_in(kit, opt(call, "params"), arg(call, "size"), localized)?;
     notes.extend(e.notes);
     let mut args = e.args;
     // A data kit on a collection makes it (additive: an existing collection only gains missing fields),

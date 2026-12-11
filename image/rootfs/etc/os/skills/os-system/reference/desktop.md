@@ -29,7 +29,8 @@ focus 2, fun 3), the user's own and overridden ones in `~/.config/os/workspaces/
 floating), `[[apps]]` from the allowlist `/etc/os/workspaces/apps.toml`, `[browser] urls`, `agent`
 (how the agent works while the workspace is on screen: every turn there carries it), `open_apps`, and
 `[tiles]` (policy agent or fixed, `compose_hint`, `show_global`, `web`, `local`, `hints`, and
-`[[tiles.seed]]`: catalog tiles placed once when the workspace is accepted).
+`[[tiles.seed]]`: catalog tiles placed once when the workspace is accepted; `fresh = true` ones only on
+a fresh install, after setup: Home's clock, CPU, welcome note and guide dot; `cell = [col, row]` lays them out).
 
 Each workspace has a `type`: `tiles` (a tile board like Home: on entry its tiles are composed, global
 tiles show when `show_global` says so, and its `[[apps]]` open only with `open_apps = true`) or `apps`
