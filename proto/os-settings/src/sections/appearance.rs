@@ -294,7 +294,7 @@ impl Settings {
             .collect();
         b.push(
             ui::module()
-                .child(ui::head(i18n::t("grp_theme")).child(ui::label(i18n::t("h_theme")).text_color(style::faint()).min_w_0().truncate()))
+                .child(ui::head(i18n::t("grp_theme")))
                 // A narrow window stacks the cards instead of cutting the last one off.
                 .child(div().flex().flex_wrap().when(ui::narrow(), |d| d.flex_col()).gap(px(if ui::narrow() { 10.0 } else { 16.0 })).children(cards))
                 .when_some(ui::message(&msg), |d, m| d.child(m)),
@@ -325,19 +325,17 @@ fn family_name(t: Theme) -> &'static str {
     })
 }
 
-/// The line under a card: the built-in ones' in the UI's language, else the file's description, else
-/// which theme it is built on.
-fn card_line(c: &theme::Card) -> String {
+/// The line under a theme of the user's own: the file's description, else which theme it is built on.
+/// The built-in ones have none: their print says it.
+fn card_line(c: &theme::Card) -> Option<String> {
     match Theme::parse(&c.name) {
-        Some(Theme::Paper) => i18n::t("theme_paper_h").to_string(),
-        Some(Theme::Graphite) => i18n::t("theme_graphite_h").to_string(),
-        Some(Theme::Signal) => i18n::t("theme_signal_h").to_string(),
-        None => c.description.clone().unwrap_or_else(|| format!("{} {}", i18n::t("theme_built_on"), family_name(c.family))),
+        Some(_) => None,
+        None => Some(c.description.clone().unwrap_or_else(|| format!("{} {}", i18n::t("theme_built_on"), family_name(c.family)))),
     }
 }
 
-/// One swatch card: a print of the theme on top, its name and line below. The card in use carries a
-/// 2 px ink frame and an IN USE mark in the action colour; a theme of the user's own says Custom.
+/// One swatch card: a print of the theme on top, its name (and a custom theme's line) below. The card in use carries a
+/// 2 px ink frame and an In use mark; a theme of the user's own says Custom.
 fn swatch(c: &theme::Card, on: bool) -> gpui::Stateful<gpui::Div> {
     let k = c.tokens;
     // A small print of the desktop in this theme, laid out with flex so it fills any card width:
@@ -410,7 +408,7 @@ fn swatch(c: &theme::Card, on: bool) -> gpui::Stateful<gpui::Div> {
         .child(bar)
         .child(div().flex_1().flex().gap(px(5.0)).child(tile).child(plate))
         .child(dock);
-    let mark = div().flex().items_center().gap(px(6.0)).child(div().size(px(6.0)).rounded_full().bg(style::accent())).child(ui::label(i18n::t("theme_active")).text_color(style::text()));
+    let mark = ui::label(i18n::t("theme_active")).text_color(style::text());
     div()
         .id(SharedString::from(format!("theme-{}", c.name)))
         .flex_1()
@@ -435,5 +433,5 @@ fn swatch(c: &theme::Card, on: bool) -> gpui::Stateful<gpui::Div> {
                 .when(on, |d| d.child(mark))
                 .when(!on && c.custom, |d| d.child(ui::label(i18n::t("theme_custom")).text_color(style::faint()))),
         )
-        .child(div().px(px(4.0)).child(ui::note(card_line(c))))
+        .when_some(card_line(c), |d, line| d.child(div().px(px(4.0)).child(ui::note(line))))
 }

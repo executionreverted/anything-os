@@ -65,16 +65,16 @@ macro_rules! items {
 /// Every setting. A section renders its generic rows from these ids; ids whose control is "open"
 /// stand for a custom module (lists, pickers) and appear only in search.
 pub const ITEMS: &[Item] = items![
-    "wifi", "network", "l_wifi", "h_wifi", "wifi wireless radio kablosuz radyo";
+    "wifi", "network", "l_wifi", "", "wifi wireless radio kablosuz radyo";
     "wifi_networks", "network", "l_wifi_networks", "", "wifi ssid password connect hidden network şifre bağlan gizli ağ";
     "saved_networks", "network", "l_saved_networks", "", "forget known unut bilinen";
     "ssh_access", "network", "l_ssh_access", "h_ssh_access", "ssh remote login firewall ufw port uzaktan giriş güvenlik duvarı";
     "bt_power", "bluetooth", "l_bt_power", "", "on off aç kapat";
-    "bt_visible", "bluetooth", "l_bt_visible", "h_bt_visible", "discoverable visible görünür";
+    "bt_visible", "bluetooth", "l_bt_visible", "", "discoverable visible görünür";
     "bt_devices", "bluetooth", "l_bt_devices", "", "pair connect headphones speaker mouse eşle bağlan kulaklık";
     "display_mode", "display", "l_display_mode", "", "resolution refresh rate hz çözünürlük yenileme";
     "display_scale", "display", "l_display_scale", "", "ui scale zoom hidpi size ölçek büyüt boyut";
-    "night_light", "display", "l_night_light", "h_night_light", "night shift blue light warm evening gece mavi ışık sıcak akşam";
+    "night_light", "display", "l_night_light", "", "night shift blue light warm evening gece mavi ışık sıcak akşam";
     "night_temp", "display", "l_night_temp", "", "warmth temperature kelvin color sıcaklık renk";
     "night_start", "display", "l_night_start", "", "schedule sunset evening zamanlama gün batımı akşam";
     "night_end", "display", "l_night_end", "", "schedule sunrise morning zamanlama gün doğumu sabah";
@@ -87,22 +87,22 @@ pub const ITEMS: &[Item] = items![
     "dictation", "sound", "l_dictation", "h_dictation", "dictation microphone speech to text voice typing whisper dikte mikrofon konuşma yazı ses";
     "dictation_language", "sound", "l_dictation_language", "h_dictation_language", "language speak auto detect english turkish chinese hindi spanish french arabic bengali portuguese russian urdu german japanese indonesian dil konuşma türkçe ingilizce";
     "dictation_models", "sound", "l_dictation_models", "h_dictation_models", "speech model whisper tiny base small medium large turbo download install remove offline konuşma modeli indir kur kaldır çevrimdışı";
-    "dictation_custom", "sound", "l_dictation_custom", "h_dictation_custom", "custom own model file ggml bin whisper.cpp add path kendi model dosya ekle";
-    "ui_sounds", "uisounds", "l_ui_sounds", "h_ui_sounds", "sound effects feedback ses efekt";
+    "dictation_custom", "sound", "l_dictation_custom", "", "custom own model file ggml bin whisper.cpp add path kendi model dosya ekle";
+    "ui_sounds", "uisounds", "l_ui_sounds", "", "sound effects feedback ses efekt";
     "ui_sound_level", "uisounds", "l_ui_sound_level", "", "volume loudness ses düzeyi";
-    "key_clicks", "uisounds", "l_key_clicks", "h_key_clicks", "typing keyboard click yazma klavye tık";
+    "key_clicks", "uisounds", "l_key_clicks", "", "typing keyboard click yazma klavye tık";
     "sound_preview", "uisounds", "l_sound_preview", "", "test listen dinle dene";
-    "theme", "appearance", "l_theme", "h_theme", "colours colors light dark paper graphite signal renk açık koyu kağıt grafit sinyal";
+    "theme", "appearance", "l_theme", "", "colours colors light dark paper graphite signal renk açık koyu kağıt grafit sinyal";
     "theme_new", "appearance", "l_theme_new", "h_theme_new", "new custom own theme colours colors file copy yeni özel kendi tema renk dosya kopya";
     "theme_folder", "appearance", "l_theme_folder", "h_theme_folder", "themes folder custom own files temalar klasör özel kendi dosya";
     "performance", "appearance", "l_performance", "h_performance", "turbo fps speed fast old slow computer animation performans hız hızlı eski yavaş bilgisayar animasyon";
     "look", "appearance", "l_look", "h_look", "effects glass blur quality performance efekt cam kalite performans";
-    "reduce_motion", "appearance", "l_reduce_motion", "h_reduce_motion", "animation accessibility animasyon erişilebilirlik";
+    "reduce_motion", "appearance", "l_reduce_motion", "", "animation accessibility animasyon erişilebilirlik";
     "transition_fx", "appearance", "l_transition_fx", "h_transition_fx", "effects transition dots ring prism animation efekt geçiş nokta halka animasyon";
-    "backdrop_mode", "appearance", "l_backdrop_mode", "h_backdrop_mode", "backdrop wallpaper background desktop gradient aquarium fish jellyfish blob logo penguin dots stars constellations oscilloscope life contours map wave clock agent pulse arka plan duvar kağıdı masaüstü balık denizanası penguen nokta yıldız takımyıldız osiloskop hayat harita dalga saat ajan nabız";
+    "backdrop_mode", "appearance", "l_backdrop_mode", "", "backdrop wallpaper background desktop gradient aquarium fish jellyfish blob logo penguin dots stars constellations oscilloscope life contours map wave clock agent pulse arka plan duvar kağıdı masaüstü balık denizanası penguen nokta yıldız takımyıldız osiloskop hayat harita dalga saat ajan nabız";
     "backdrop_tone", "appearance", "l_backdrop_tone", "h_backdrop_tone", "backdrop tone light dark white black ground arka plan ton açık koyu beyaz siyah zemin";
     "backdrop_motion", "appearance", "l_backdrop_motion", "h_backdrop_motion", "backdrop animation speed movement arka plan hareket hız";
-    "backdrop_palette", "appearance", "l_backdrop_palette", "h_backdrop_palette", "backdrop colours colors palette ocean rose sunset arka plan renk palet okyanus gül gün batımı";
+    "backdrop_palette", "appearance", "l_backdrop_palette", "", "backdrop colours colors palette ocean rose sunset arka plan renk palet okyanus gül gün batımı";
     "dock_scale", "appearance", "l_dock_scale", "h_dock_scale", "dock size scale bigger smaller keys dock boyut büyüt küçült tuş";
     "companion", "appearance", "l_companion", "h_companion", "mascot character agent orb nib oru dock maskot karakter ajan";
     "companion_bubble", "appearance", "l_companion_bubble", "h_companion_bubble", "speech bubble reply balloon konuşma balonu yanıt";
@@ -111,16 +111,16 @@ pub const ITEMS: &[Item] = items![
     "bar_privacy", "appearance", "l_bar_privacy", "h_bar_privacy", "top bar privacy microphone camera screen share indicator üst çubuk gizlilik mikrofon kamera ekran paylaşımı gösterge";
     "bar_updates", "appearance", "l_bar_updates", "h_bar_updates", "top bar updates release üst çubuk güncelleme sürüm";
     "bar_meter", "appearance", "l_bar_meter", "h_bar_meter", "top bar cpu ram memory system monitor usage üst çubuk işlemci bellek sistem izleyici kullanım";
-    "bar_clipboard", "appearance", "l_bar_clipboard", "h_bar_clipboard", "top bar clipboard history paste üst çubuk pano geçmişi yapıştır";
+    "bar_clipboard", "appearance", "l_bar_clipboard", "", "top bar clipboard history paste üst çubuk pano geçmişi yapıştır";
     "bar_capture", "appearance", "l_bar_capture", "h_bar_capture", "top bar screenshot recording capture üst çubuk ekran görüntüsü kayıt yakala";
-    "font_size", "appearance", "l_font_size", "h_font_size", "text size font yazı boyutu";
+    "font_size", "appearance", "l_font_size", "", "text size font yazı boyutu";
     "font_mono_size", "appearance", "l_font_mono_size", "", "monospace code terminal kod";
     "cursor_size", "appearance", "l_cursor_size", "", "pointer mouse işaretçi fare";
     "gaps_in", "appearance", "l_gaps_in", "", "window spacing pencere boşluk";
     "gaps_out", "appearance", "l_gaps_out", "", "window margin pencere kenar";
     "radius", "appearance", "l_radius", "", "corners rounding köşe yuvarlak";
     "border", "appearance", "l_border", "", "window outline pencere çerçeve";
-    "window_opacity", "appearance", "l_window_opacity", "h_window_opacity", "transparency translucent glass see-through saydamlık şeffaf cam";
+    "window_opacity", "appearance", "l_window_opacity", "", "transparency translucent glass see-through saydamlık şeffaf cam";
     "panel_opacity", "appearance", "l_panel_opacity", "h_panel_opacity", "panel dock bar menu transparency translucent see-through saydamlık şeffaf";
     "theme_reset", "appearance", "l_theme_reset", "h_theme_reset", "default restore varsayılan geri";
     "kb_layouts", "input", "l_kb_layouts", "", "keyboard language layout klavye düzeni q f";
@@ -128,7 +128,7 @@ pub const ITEMS: &[Item] = items![
     "repeat_rate", "input", "l_repeat_rate", "", "keyboard repeat speed klavye tekrar hız";
     "repeat_delay", "input", "l_repeat_delay", "", "keyboard repeat delay klavye tekrar gecikme";
     "sensitivity", "input", "l_sensitivity", "", "mouse speed acceleration fare hız";
-    "natural_scroll", "input", "l_natural_scroll", "h_natural_scroll", "mouse wheel reverse fare tekerlek ters";
+    "natural_scroll", "input", "l_natural_scroll", "", "mouse wheel reverse fare tekerlek ters";
     "tp_natural_scroll", "input", "l_tp_natural_scroll", "", "touchpad scroll reverse dokunmatik ters";
     "tap_to_click", "input", "l_tap_to_click", "", "touchpad tap dokunmatik dokun";
     "dwt", "input", "l_dwt", "", "touchpad typing palm dokunmatik yazarken";
@@ -137,21 +137,21 @@ pub const ITEMS: &[Item] = items![
     "shortcuts_reset", "shortcuts", "l_shortcuts_reset", "h_shortcuts_reset", "keyboard shortcuts default restore klavye kısayol varsayılan geri yükle";
     "battery", "power", "l_battery", "", "charge charging şarj";
     "brightness", "power", "l_brightness", "", "screen backlight display dim bright ekran parlaklık arka ışık karart";
-    "power_profile", "power", "l_power_profile", "h_power_profile", "performance balanced saver performans dengeli tasarruf";
+    "power_profile", "power", "l_power_profile", "", "performance balanced saver performans dengeli tasarruf";
     "charge_limit", "power", "l_charge_limit", "h_charge_limit", "battery health charge limit threshold 80 pil sağlık şarj sınır eşik";
     "battery_60hz", "power", "l_battery_60hz", "h_battery_60hz", "refresh rate hz screen battery yenileme hızı ekran pil";
     "idle_dim", "power", "l_idle_dim", "", "dim brightness backlight karart parlaklık";
     "idle_lock", "power", "l_idle_lock", "", "lock screen timeout kilit ekran süre";
     "idle_screen_off", "power", "l_idle_screen_off", "", "display sleep blank ekran uyku kapan";
-    "idle_screen_off_battery", "power", "l_idle_screen_off_battery", "h_idle_screen_off_battery", "display sleep blank battery ekran uyku kapan pil";
+    "idle_screen_off_battery", "power", "l_idle_screen_off_battery", "", "display sleep blank battery ekran uyku kapan pil";
     "idle_suspend", "power", "l_idle_suspend", "h_idle_suspend", "sleep suspend battery lid uyku askıya al pil kapak";
     "lock_now", "power", "l_lock_now", "", "lock screen kilitle";
     "dnd", "notifications", "l_dnd", "h_dnd", "do not disturb quiet focus rahatsız etme sessiz odak";
     "notif_dismiss", "notifications", "l_notif_dismiss", "", "clear dismiss history temizle kapat geçmiş";
     "focus_minutes", "notifications", "l_focus_minutes", "h_focus_minutes", "focus session timer deep work pomodoro length odak oturum zamanlayıcı süre";
-    "focus_workspace", "notifications", "l_focus_workspace", "h_focus_workspace", "focus workspace switch odak çalışma alanı geç";
+    "focus_workspace", "notifications", "l_focus_workspace", "", "focus workspace switch odak çalışma alanı geç";
     "timezone", "datetime", "l_timezone", "", "zone region city bölge şehir";
-    "ntp", "datetime", "l_ntp", "h_ntp", "automatic sync network time otomatik eşitle";
+    "ntp", "datetime", "l_ntp", "", "automatic sync network time otomatik eşitle";
     "calendar_accounts", "calendar", "l_calendar_accounts", "", "caldav icloud fastmail nextcloud owncloud google connect account sync password app password bağla hesap eşitle şifre uygulama şifresi";
     "calendar_list", "calendar", "l_calendar_list", "", "calendars show hide default new events takvimler göster gizle varsayılan yeni etkinlik";
     "lang", "language", "l_lang", "h_lang", "english turkish türkçe ingilizce";
@@ -216,7 +216,7 @@ pub const ITEMS: &[Item] = items![
     "memory", "about", "l_memory", "", "ram bellek";
     "gpu", "about", "l_gpu", "", "graphics card ekran kartı";
     "uptime", "about", "l_uptime", "", "running since açık kalma";
-    "run_setup", "about", "l_run_setup", "h_run_setup", "onboarding first run setup welcome tour kurulum ilk açılış tanıtım";
+    "run_setup", "about", "l_run_setup", "", "onboarding first run setup welcome tour kurulum ilk açılış tanıtım";
 ];
 
 pub fn item(id: &str) -> Option<&'static Item> {
