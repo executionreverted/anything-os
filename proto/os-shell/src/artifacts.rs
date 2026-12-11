@@ -595,7 +595,7 @@ impl Shell {
             .mt(px(4.0))
             .mx(px(12.0))
             .pt(px(8.0))
-            .border_t_1()
+            .when(!empty, |d| d.border_t_1())
             .border_color(style::edge())
             .flex()
             .items_center()
