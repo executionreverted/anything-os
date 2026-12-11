@@ -1,0 +1,5 @@
+# Settings › User and setup set the user's own password (the lock screen's) through this helper, run as
+# `sudo -n /usr/lib/os/bin/os-passwd`. It takes no arguments, acts only on SUDO_USER (never root),
+# reads the passwords from stdin and checks the current one first. This narrow rule keeps it working
+# once the broad NOPASSWD rule (10-wheel) is gone. Mode 0440, root-owned (build-image.sh).
+%wheel ALL=(root) NOPASSWD: /usr/lib/os/bin/os-passwd

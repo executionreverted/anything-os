@@ -192,6 +192,8 @@ done
 if [ -f "$(dirname "$SHELL_BIN")/os-calendar-sync" ]; then
   install -D -m 755 "$(dirname "$SHELL_BIN")/os-calendar-sync" "$MNT/usr/lib/os/bin/os-calendar-sync"
 fi
+# The password helper (Settings › User and setup run it through sudo -n; /etc/sudoers.d/20-os-passwd).
+install -D -m 755 "$(dirname "$SHELL_BIN")/os-passwd" "$MNT/usr/lib/os/bin/os-passwd"
 
 echo "== configuration files"
 cp -r --no-preserve=mode,ownership "$SCRIPT_DIR/rootfs/." "$MNT/"
@@ -200,6 +202,8 @@ cp -r --no-preserve=mode,ownership "$SCRIPT_DIR/rootfs/." "$MNT/"
 ( cd "$SCRIPT_DIR/rootfs" && find . -type f ) | while read -r f; do chmod 644 "$MNT/$f"; done
 # Only the OS's own programs: never a blanket chmod over /usr/bin (it would strip sudo's and su's setuid bits).
 for f in "$SCRIPT_DIR"/rootfs/usr/bin/* "$SCRIPT_DIR"/rootfs/usr/lib/os/bin/*; do chmod 755 "$MNT/${f#"$SCRIPT_DIR"/rootfs/}"; done
+# sudo reads only root-owned drop-ins it can trust: 0440, like the one written below.
+for f in "$SCRIPT_DIR"/rootfs/etc/sudoers.d/*; do chmod 440 "$MNT/${f#"$SCRIPT_DIR"/rootfs/}"; done
 # The shipped colour themes came with the rootfs (/usr/share/os/themes: Settings lists them, os-theme and
 # every app read them; the user's own go in ~/.config/os/themes).
 for t in paper graphite signal; do test -f "$MNT/usr/share/os/themes/$t/theme.toml"; done
@@ -234,6 +238,8 @@ useradd -m -G wheel,video,input,audio -s /bin/bash $USERNAME
 passwd -l root >/dev/null
 echo '%wheel ALL=(ALL:ALL) NOPASSWD: ALL' > /etc/sudoers.d/10-wheel
 chmod 440 /etc/sudoers.d/10-wheel
+# The rootfs drop-ins (20-os-passwd: the password helper alone, for when 10-wheel goes) must parse.
+visudo -cq
 cp /etc/skel-os/.bash_profile /home/$USERNAME/.bash_profile
 chown $USERNAME:$USERNAME /home/$USERNAME/.bash_profile
 

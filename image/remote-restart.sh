@@ -40,6 +40,15 @@ if [ -f /tmp/os-usr.tar ]; then
   for f in /tmp/os-usr/etc/profile.d/os-*.sh; do
     [ -f "$f" ] && put "$f" "${f#/tmp/os-usr}" 644
   done
+  # sudoers drop-ins (20-os-passwd): only one that visudo accepts, root-owned, 0440.
+  for f in /tmp/os-usr/etc/sudoers.d/*-os-*; do
+    [ -f "$f" ] || continue
+    if sudo visudo -cqf "$f"; then
+      sudo install -o root -g root -m 440 "$f" "${f#/tmp/os-usr}.os-new" && sudo mv -fT "${f#/tmp/os-usr}.os-new" "${f#/tmp/os-usr}" && echo "installed ${f#/tmp/os-usr}"
+    else
+      echo "skipped ${f#/tmp/os-usr}: visudo refused it"
+    fi
+  done
   rm -rf /tmp/os-usr
   rm -f /tmp/os-usr.tar
 fi
@@ -64,6 +73,11 @@ done
 if [ -f /tmp/os-calendar-sync.new ]; then
   put /tmp/os-calendar-sync.new "$HELPERS/os-calendar-sync" 755 >/dev/null
   rm -f /tmp/os-calendar-sync.new
+fi
+# The password helper: Settings and setup run it through sudo -n (/etc/sudoers.d/20-os-passwd).
+if [ -f /tmp/os-passwd.new ]; then
+  put /tmp/os-passwd.new "$HELPERS/os-passwd" 755 >/dev/null
+  rm -f /tmp/os-passwd.new
 fi
 
 # 3. Migration from /usr/local (remote-migrate-prefix.sh, sent along by dev.ps1).

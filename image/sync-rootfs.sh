@@ -11,5 +11,6 @@ trap 'umount "$M" 2>/dev/null; losetup -d "$L"' EXIT
 mount -o subvol=@ "${L}p4" "$M"
 cp -r "$HERE/rootfs/." "$M/"
 for f in "$HERE"/rootfs/usr/bin/* "$HERE"/rootfs/usr/lib/os/bin/*; do chmod 755 "$M/${f#"$HERE"/rootfs/}"; done
+for f in "$HERE"/rootfs/etc/sudoers.d/*; do chown root:root "$M/${f#"$HERE"/rootfs/}"; chmod 440 "$M/${f#"$HERE"/rootfs/}"; done
 sync
 echo "rootfs copied to image: $IMG"

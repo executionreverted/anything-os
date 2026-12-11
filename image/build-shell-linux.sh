@@ -1,7 +1,7 @@
 #!/bin/bash
 # Builds the Linux binaries of the OS (shell, MCP server, os-bay, core apps, the os-backdrop light field, the
 # os-proof renderer, the os-sound audition tool, the os-update updater, the os-stt dictation engine, the os-bell
-# Doorbell CLI, the os-calendar-sync helper) from the single source
+# Doorbell CLI, the os-calendar-sync and os-passwd helpers) from the single source
 # folder on Windows (as cnr in WSL). Build output is kept on the WSL disk (building on /mnt/c is slow). os-sound is also
 # linked into os-shell as a library. os-stt builds whisper.cpp from source: it needs cmake, a C++ compiler and libclang
 # (clang) for bindgen.
@@ -18,5 +18,5 @@ for p in $CRATES; do
   cargo build --release --manifest-path "$ROOT/proto/$p/Cargo.toml" --target-dir "$TARGET" 2>&1 \
     | grep -E "^error|^\s+-->|^\s+= help|Finished" | head -${MAXLINES:-30}
 done
-for p in $CRATES os-ws os-calendar-sync; do [ -f "$TARGET/release/$p" ] && ls -la "$TARGET/release/$p"; done
+for p in $CRATES os-ws os-calendar-sync os-passwd; do [ -f "$TARGET/release/$p" ] && ls -la "$TARGET/release/$p"; done
 exit 0

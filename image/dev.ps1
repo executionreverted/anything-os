@@ -67,14 +67,14 @@ switch ($Action) {
     $target = if ($env:OS_TARGET) { $env:OS_TARGET } else { '/home/cnr/os-proto/target-linux' }
     wsl -d archlinux -u cnr --cd /home/cnr -- env OS_ROOT=$wslRoot OS_TARGET=$target bash "$wslRoot/image/build-shell-linux.sh"
     $rel = '\\wsl.localhost\archlinux' + $target.Replace('/', '\') + '\release'
-    foreach ($b in "os-shell", "os-mcp", "os-term", "os-files", "os-settings", "os-agents", "os-scroll", "os-note", "os-ws", "os-backdrop", "os-proof", "os-update", "os-stt", "os-bell", "os-bay", "os-view", "os-monitor", "os-disk", "os-snap", "os-models", "os-cut", "os-calendar-sync") {
+    foreach ($b in "os-shell", "os-mcp", "os-term", "os-files", "os-settings", "os-agents", "os-scroll", "os-note", "os-ws", "os-backdrop", "os-proof", "os-update", "os-stt", "os-bell", "os-bay", "os-view", "os-monitor", "os-disk", "os-snap", "os-models", "os-cut", "os-calendar-sync", "os-passwd") {
       if (Test-Path "$rel\$b") { & $Scp @Opts "$rel\$b" "cnr@${HostName}:/tmp/$b.new" }
     }
     # The OS's scripts, root helpers, app entries, polkit actions, shipped theme files, the default Neovim config and
     # the login hooks (remote-restart.sh installs them under /usr and /etc/profile.d first, then links the old
     # /usr/local/{bin,sbin} names to them; see its header).
     $usrTar = Join-Path $env:TEMP 'os-usr.tar'
-    tar -cf $usrTar -C "$Here\rootfs" usr/bin usr/lib/os/bin usr/share/applications usr/share/mime usr/share/polkit-1 usr/share/os usr/lib/systemd/user etc/profile.d
+    tar -cf $usrTar -C "$Here\rootfs" usr/bin usr/lib/os/bin usr/share/applications usr/share/mime usr/share/polkit-1 usr/share/os usr/lib/systemd/user etc/profile.d etc/sudoers.d
     & $Scp @Opts $usrTar "cnr@${HostName}:/tmp/os-usr.tar"
     Remove-Item $usrTar
     & $Scp @Opts "$Here\rootfs\etc\os\hypr\hyprland.lua" "cnr@${HostName}:/tmp/hyprland.lua.new"

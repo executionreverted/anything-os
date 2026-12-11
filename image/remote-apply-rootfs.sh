@@ -1,9 +1,22 @@
 # Installs the files from /tmp/rootfs.tar onto the system (sent by dev.ps1 sync).
 set -e
-sudo tar -xf /tmp/rootfs.tar -C / --no-same-owner
+# sudoers drop-ins never come through this tar: Windows tar makes every entry world-writable, and sudo
+# stops reading its configuration at such a file. They are checked and installed 0440 below.
+sudo tar -xf /tmp/rootfs.tar -C / --no-same-owner --exclude=./etc/sudoers.d --exclude=etc/sudoers.d
+rm -rf /tmp/os-sudoers && mkdir -p /tmp/os-sudoers
+tar -xf /tmp/rootfs.tar -C /tmp/os-sudoers --no-same-owner --wildcards '*etc/sudoers.d/*' 2>/dev/null || true
+for f in /tmp/os-sudoers/etc/sudoers.d/*; do
+  [ -f "$f" ] || continue
+  if sudo visudo -cqf "$f"; then
+    sudo install -o root -g root -m 440 "$f" "/etc/sudoers.d/${f##*/}"
+  else
+    echo "skipped /etc/sudoers.d/${f##*/}: visudo refused it"
+  fi
+done
+rm -rf /tmp/os-sudoers
 # Windows tar records every entry as world-writable (777, /usr and /etc included): give the rootfs
 # entries the modes build-image.sh gives them (dirs 755, files 644, scripts 755).
-tar -tf /tmp/rootfs.tar | sed 's|^\./||; s|/$||' | grep -v '^$' | sed 's|^|/|' > /tmp/rootfs.list
+tar -tf /tmp/rootfs.tar | sed 's|^\./||; s|/$||' | grep -v '^$' | grep -v '^etc/sudoers.d' | sed 's|^|/|' > /tmp/rootfs.list
 sudo bash -c 'while read -r p; do if [ -d "$p" ]; then chmod 755 "$p"; else chmod 644 "$p"; fi; done < /tmp/rootfs.list'
 # The archive's "./" entry is / itself (the list above drops it as an empty path): never leave / 777.
 sudo chmod 755 /

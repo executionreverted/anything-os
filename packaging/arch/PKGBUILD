@@ -14,7 +14,8 @@
 # /etc/os (defaults the session and the apps read), app entries for our apps, fonts, icons, polkit
 # actions, the lock screen's PAM file, and a display-manager session entry.
 # Left out on purpose (the image's, not a guest's on someone else's system): boot and kernel (GRUB
-# theme, mkinitcpio, modprobe), journald/logind/sysctl/udev/zram, snapper, sshd, tty1 autologin, sudoers,
+# theme, mkinitcpio, modprobe), journald/logind/sysctl/udev/zram, snapper, sshd, tty1 autologin, sudoers
+# (all but the one line for the password helper, /etc/sudoers.d/20-os-passwd),
 # /etc/profile.d (the session renders its look itself), system-wide defaults for other programs (fonts,
 # Firefox policies, mpv, zathura, nvim, mimeapps, portals, Claude Code managed settings), the pacman
 # icon hook, the passwordless polkit rules, the root-growing and USB preload services, OS release
@@ -34,6 +35,8 @@ depends=(
   # the session's power mode (os-shell --power-watch) and the charge limit (Settings › Power)
   upower
   pipewire pipewire-pulse pipewire-alsa wireplumber rtkit gnome-keyring libnotify
+  # the password helper (Settings › User): sudo runs it, libxcrypt checks the current password
+  sudo libxcrypt
   # what the shell and the scripts call
   bash jq grim slurp wf-recorder wl-clipboard wtype playerctl brightnessctl xdg-utils xdg-user-dirs
   ffmpeg librsvg udisks2 unzip 7zip pacman-contrib
@@ -175,6 +178,11 @@ package() {
   done
   # The calendar sync helper and its user units (Settings enables the timer once an account is connected).
   install -Dm755 "$rel/os-calendar-sync" "$pkgdir/usr/lib/os/bin/os-calendar-sync"
+  # The password helper (Settings › User and setup run it through sudo -n) and its one sudoers line: the
+  # wheel group may run that helper alone without a password. It sets only the caller's own password and
+  # checks the current one first. Nothing else of sudo's configuration is touched.
+  install -Dm755 "$rel/os-passwd" "$pkgdir/usr/lib/os/bin/os-passwd"
+  install -Dm440 "$root/etc/sudoers.d/20-os-passwd" "$pkgdir/etc/sudoers.d/20-os-passwd"
   for f in "$root"/usr/lib/systemd/user/os-calendar-sync.*; do
     install -Dm644 "$f" "$pkgdir/usr/lib/systemd/user/${f##*/}"
   done
