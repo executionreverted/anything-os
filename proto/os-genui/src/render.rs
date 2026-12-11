@@ -159,7 +159,7 @@ impl<H: GenuiHost> Ren<'_, H> {
             "Gauge" => self.gauge(el),
             "Progress" => self.progress(el, path),
             "List" => self.list(el, path, cx),
-            "KeyValue" => self.key_value(el),
+            "KeyValue" => self.key_value(el, cx),
             "Table" => self.table(el),
             "Timeline" => self.timeline(el),
             "Steps" => self.steps(el),

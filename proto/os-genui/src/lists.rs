@@ -149,15 +149,30 @@ impl<H: GenuiHost> Ren<'_, H> {
         }
     }
 
-    pub(crate) fn key_value(&self, el: &Value) -> AnyElement {
+    pub(crate) fn key_value(&self, el: &Value, cx: &Context<H>) -> AnyElement {
+        // `align: "start"`: the values start in a column just past the longest key (a list of what to
+        // do, read across), instead of at the right edge.
+        let start = props::s(el, "align") == "start";
+        let key_w = start.then(|| {
+            let ts = cx.text_system();
+            let id = ts.resolve_font(&gpui::font(style::mono()));
+            let size = style::size::LABEL;
+            let width = |k: &str| self.sentence(k).chars().map(|c| ts.advance(id, px(size), c).map_or(size * 0.6, |a| f32::from(a.width))).sum::<f32>();
+            props::items(el, "items").iter().map(|x| width(&props::display(&x["key"]))).fold(0.0, f32::max).ceil()
+        });
         let rows = props::items(el, "items").iter().map(|x| {
-            let value = div().min_w_0().text_right().font_family(style::sans()).text_size(px(14.0)).text_color(self.pal().fg).child(props::display(&x["value"]));
+            let value = div().min_w_0().font_family(style::sans()).text_size(px(14.0)).text_color(self.pal().fg).child(props::display(&x["value"]));
+            let value = if start { value.flex_1() } else { value.text_right() };
+            let key = self.label(&props::display(&x["key"])).flex_none().pt(px(2.0));
             div()
                 .flex()
-                .justify_between()
+                .when(!start, |d| d.justify_between())
                 .items_start()
                 .gap_4()
-                .child(self.label(&props::display(&x["key"])).flex_none().pt(px(2.0)))
+                .child(match key_w {
+                    Some(w) => key.w(px(w)),
+                    None => key,
+                })
                 .child(if self.sc.compact { value.truncate() } else { value })
         });
         let n = props::items(el, "items").len();

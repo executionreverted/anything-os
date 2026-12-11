@@ -146,7 +146,8 @@
     "KeyValue": {
       "desc": "key-value rows",
       "props": {
-        "items": { "type": "array", "required": true, "items": { "key": "text", "value": "text" } }
+        "items": { "type": "array", "required": true, "items": { "key": "text", "value": "text" } },
+        "align": { "type": "string", "enum": ["end", "start"], "desc": "end (default): values at the right edge; start: values in a column just past the keys (steps or keys read across)" }
       }
     },
     "Table": {

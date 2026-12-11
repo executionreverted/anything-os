@@ -465,12 +465,23 @@ impl<H: GenuiHost> Ren<'_, H> {
             frame().into_any_element()
         } else {
             match self.host.image_path(self.sc.artifact, src, look) {
-                ImageState::Ready(path) => img(path)
+                // The picture fills its frame, placed absolutely: as a flex item gpui gives it the
+                // picture's own aspect ratio, so a square one grew taller than the frame and showed only
+                // its top band (the dot's middle never came into view).
+                ImageState::Ready(path) => div()
+                    .relative()
                     .w_full()
                     .h(px(h))
-                    .rounded(px(10.0))
-                    .object_fit(if props::s(el, "fit") == "contain" { ObjectFit::Contain } else { ObjectFit::Cover })
-                    .grayscale(look == Look::Gray)
+                    .child(
+                        img(path)
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full()
+                            .rounded(px(10.0))
+                            .object_fit(if props::s(el, "fit") == "contain" { ObjectFit::Contain } else { ObjectFit::Cover })
+                            .grayscale(look == Look::Gray),
+                    )
                     .into_any_element(),
                 ImageState::Pending => frame().into_any_element(),
                 ImageState::Failed(why) => {
