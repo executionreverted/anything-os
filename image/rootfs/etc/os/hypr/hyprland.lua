@@ -450,8 +450,10 @@ end
 -- the editor a note opens. It floats instead, centred, so it opens in front of the panel with the focus
 -- a new window takes; os_fit_float keeps it in the work area once it floats. A window that already
 -- floats needs nothing (a newer floating window stacks above the older ones and takes the focus), and
--- a browser's main window keeps tiling (os_tile_browser above).
+-- a browser's main window keeps tiling (os_tile_browser above). A window lifted this way counts as a
+-- panel too (a terminal opened from the Files window Settings opened lands in front of both).
 local OS_PANELS = { ["os-settings"] = true, ["os-scroll"] = true, ["os-note"] = true, ["os-snap"] = true }
+local os_lifted = {}
 local function os_over_panel(w)
     if not (w and w.workspace) or w.floating then
         return false
@@ -462,21 +464,27 @@ local function os_over_panel(w)
         return false
     end
     for _, o in ipairs(hl.get_windows()) do
-        if o.floating and OS_PANELS[tostring(o.class or "")] and o.workspace and o.workspace.id == ws
-            and tostring(o.address or "") ~= addr then
+        local other = tostring(o.address or "")
+        if o.floating and (OS_PANELS[tostring(o.class or "")] or os_lifted[other]) and o.workspace and o.workspace.id == ws
+            and other ~= addr then
             local sel = "address:" .. addr
             hl.dispatch(hl.dsp.window.float({ action = "set", window = sel }))
             hl.dispatch(hl.dsp.window.center({ window = sel }))
+            os_lifted[addr] = true
             return true
         end
     end
     return false
 end
+pcall(hl.on, "window.close", function(w)
+    os_lifted[tostring(w and w.address or "")] = nil
+end)
 pcall(hl.on, "window.open", function(w)
     local ok, tiled = pcall(os_tile_browser, w)
     if ok and tiled then
         return
     end
+    os_lifted[tostring(w and w.address or "")] = nil -- Hyprland reuses addresses
     pcall(os_over_panel, w)
     pcall(os_fit_float, w)
 end)
