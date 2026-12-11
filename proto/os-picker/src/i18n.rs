@@ -78,7 +78,7 @@ pub fn t(key: &'static str) -> &'static str {
         "empty_hint" => ("No file here matches this filter.", "Burada bu süzgece uyan dosya yok."),
         "empty_folder_hint" => ("This folder has no folders inside.", "Bu klasörün içinde klasör yok."),
         "no_match" => ("No name matches", "Eşleşen ad yok"),
-        "no_match_hint" => ("Backspace removes a letter, Esc clears the filter.", "Backspace bir harf siler, Esc süzgeci temizler."),
+        "no_match_hint" => ("Esc clears the filter", "Esc süzgeci temizler"),
         "unreadable" => ("Can't read this folder", "Bu klasör okunamıyor"),
         "no_folder" => ("No such folder", "Böyle bir klasör yok"),
         "bad_name" => ("That name can't be used", "Bu ad kullanılamaz"),

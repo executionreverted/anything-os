@@ -29,7 +29,7 @@ pub fn lang() -> Lang {
 fn pair(key: &str) -> Option<(&'static str, &'static str)> {
     Some(match key {
         "close" => ("Close", "Kapat"),
-        "pin" => ("PIN to keep", "Saklamak için sabitle"),
+        "pin" => ("Pin to keep", "Saklamak için sabitle"),
         "unpin" => ("Unpin", "Sabitlemeyi kaldır"),
         "files" => ("Show in files", "Dosyalar'da göster"),
         "copy" => ("Copy markdown", "Markdown'ı kopyala"),
