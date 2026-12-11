@@ -707,7 +707,10 @@ impl Shell {
             self.desk.motion.wake_in(secs);
         }
 
-        if empty && !bare {
+        // The empty desktop's line steps aside while a panel stands above the dock (setup, the launcher,
+        // the conversation...): at any window opacity it never reads through their glass.
+        let panel_up = self.island.stage.winner().is_some() || self.island.top().is_some() || self.desk.typing || self.onboard.open;
+        if empty && !bare && !panel_up {
             out.push(self.render_empty(left, grid_w, (top + bottom) / 2.0, cx));
         }
         out
