@@ -758,8 +758,8 @@ impl Files {
     }
 
     fn empty_state(&self) -> AnyElement {
-        // Settled states are the kit's (a dot glyph, a line, what to do); a passing one stays a quiet line.
-        let settled = |title: &'static str, hint: &'static str| div().flex_1().flex().child(kit::empty(dotmatrix::FILES, t(title), t(hint), None)).into_any_element();
+        // Settled states are the kit's (a dot glyph, a line, a key when one helps); a passing one stays a quiet line.
+        let settled = |title: &'static str, hint: &'static str| div().flex_1().flex().child(kit::empty(dotmatrix::FILES, t(title), if hint.is_empty() { "" } else { t(hint) }, None)).into_any_element();
         if let Some(e) = &self.error {
             return div().flex_1().flex().child(kit::failed(t("cant_read"), e.clone(), None)).into_any_element();
         }
@@ -776,9 +776,9 @@ impl Files {
         } else if self.filtering {
             return settled("no_match", "no_match_hint");
         } else if self.loc == Location::Trash {
-            return settled("trash_empty", "trash_empty_hint");
+            return settled("trash_empty", "");
         } else {
-            return settled("empty", "empty_hint");
+            return settled("empty", "");
         };
         div()
             .flex_1()
