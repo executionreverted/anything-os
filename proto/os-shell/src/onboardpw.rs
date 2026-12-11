@@ -1,8 +1,9 @@
-//! Setup's optional password step (onboard.rs Step::Password): whether the account has a password,
-//! and the terminal that sets one. The password goes from the keyboard to `passwd` (PAM) in os-term;
-//! the shell never sees, stores or logs it. A first password is set as root (`sudo passwd LOGIN`:
-//! `passwd` asks for the old password, which a never-set account does not have), a later change with
-//! plain `passwd`; Settings > User does the same (os-settings account.rs).
+//! Setup's optional password step (onboard.rs Step::Password): whether the account has a password, and
+//! setting the first one right in setup. The two fields go to the helper os-passwd on its stdin
+//! (`sudo -n /usr/lib/os/bin/os-passwd`, the same helper Settings › User uses; its exit codes are
+//! os-settings' src/pwcode.rs, copied below). The shell never stores or logs the password; setup clears
+//! its fields once they are handed over or the step is left.
+use std::io::Write;
 use std::process::{Command, Stdio};
 
 /// The login name (only plain names: anything else is never put in a command line).
@@ -35,25 +36,80 @@ pub fn has_password() -> bool {
         .unwrap_or(false)
 }
 
-/// The terminal script: a first password as root, a change with plain passwd; then a pause so the
-/// outcome can be read.
-fn script(login: &str, has: bool, press_enter: &str) -> String {
-    let cmd = if has { "passwd".to_string() } else { format!("sudo passwd {login}") };
-    let hint = press_enter.replace('\'', "");
-    format!("{cmd}; printf '\\n%s' '{hint}'; read -r _")
+/// What setting it came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Done,
+    /// sudo may not run the helper without a password, or the helper refused the caller.
+    NoPermission,
+    Mismatch,
+    /// Empty, too long, or a control character.
+    BadInput,
+    /// The account got a password meanwhile (the helper wants the current one).
+    HasOne,
+    Failed,
 }
 
-/// Opens os-term running passwd.
-pub fn open_terminal(has: bool, title: &str, press_enter: &str) -> Result<(), String> {
-    let name = login().ok_or("no login name")?;
-    let mut c = Command::new("os-term");
-    c.args(["--title", title, "-e", "sh", "-c", &script(&name, has, press_enter)]);
-    crate::childenv::for_app(&mut c).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    let mut child = c.spawn().map_err(|e| format!("os-term: {e}"))?;
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
+/// The helper's exit code (os-settings src/pwcode.rs; sudo itself exits 1).
+fn outcome(code: Option<i32>) -> Outcome {
+    match code {
+        Some(0) => Outcome::Done,
+        Some(1..=3) => Outcome::NoPermission,
+        Some(4) => Outcome::BadInput,
+        Some(5) => Outcome::Mismatch,
+        Some(6) => Outcome::HasOne,
+        _ => Outcome::Failed,
+    }
+}
+
+/// The longest password the helper takes (bytes).
+const MAX_LEN: usize = 512;
+
+/// What setup checks before running the helper.
+pub fn precheck(new: &str, again: &str) -> Result<(), Outcome> {
+    if new.is_empty() || new.len() > MAX_LEN || new.chars().any(char::is_control) {
+        return Err(Outcome::BadInput);
+    }
+    if new != again {
+        return Err(Outcome::Mismatch);
+    }
     Ok(())
+}
+
+/// Overwrites the bytes of a String that held a password, then clears it.
+pub fn wipe(s: &mut String) {
+    // SAFETY: zero bytes are valid UTF-8; the string is cleared right after.
+    for b in unsafe { s.as_bytes_mut() } {
+        // SAFETY: a valid, aligned &mut u8.
+        unsafe { std::ptr::write_volatile(b, 0) };
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    s.clear();
+}
+
+/// Sets the first password: no current one, the new one twice on the helper's stdin. Blocks (run it
+/// off the UI thread).
+pub fn set(mut new: String, mut again: String) -> Outcome {
+    let checked = precheck(&new, &again);
+    let mut lines = format!("\n{new}\n{again}\n");
+    wipe(&mut new);
+    wipe(&mut again);
+    if let Err(o) = checked {
+        wipe(&mut lines);
+        return o;
+    }
+    let child = Command::new("sudo").args(["-n", &crate::prefix::helper("os-passwd")]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    let Ok(mut child) = child else {
+        wipe(&mut lines);
+        return Outcome::Failed;
+    };
+    let wrote = child.stdin.take().map(|mut s| s.write_all(lines.as_bytes()).is_ok()).unwrap_or(false);
+    wipe(&mut lines);
+    let code = child.wait().ok().and_then(|s| s.code());
+    if !wrote && code == Some(0) {
+        return Outcome::Failed;
+    }
+    outcome(code)
 }
 
 #[cfg(test)]
@@ -61,13 +117,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn password_status_and_script() {
+    fn password_status_and_names() {
         assert!(status_has_password("ada P 2026-12-02 0 99999 7 -1"));
         assert!(!status_has_password("ada L 2026-12-02 -1 -1 -1 -1"));
         assert!(!status_has_password("ada NP 2026-12-02 0 99999 7 -1"));
-        assert_eq!(script("ada", false, "Press Enter"), "sudo passwd ada; printf '\\n%s' 'Press Enter'; read -r _");
-        assert!(script("ada", true, "it's done").starts_with("passwd; printf '\\n%s' 'its done'"));
+        assert!(!status_has_password(""));
         assert!(plain("ada") && plain("a.b-c_1"));
         assert!(!plain("ada; rm -rf ~") && !plain("-x") && !plain(""));
+    }
+
+    #[test]
+    fn helper_codes() {
+        assert_eq!(outcome(Some(0)), Outcome::Done);
+        for c in 1..=3 {
+            assert_eq!(outcome(Some(c)), Outcome::NoPermission);
+        }
+        assert_eq!(outcome(Some(4)), Outcome::BadInput);
+        assert_eq!(outcome(Some(5)), Outcome::Mismatch);
+        assert_eq!(outcome(Some(6)), Outcome::HasOne);
+        assert_eq!(outcome(Some(7)), Outcome::Failed);
+        assert_eq!(outcome(None), Outcome::Failed);
+    }
+
+    #[test]
+    fn checks_before_the_helper() {
+        assert_eq!(precheck("1234", "1234"), Ok(()));
+        assert_eq!(precheck("", ""), Err(Outcome::BadInput));
+        assert_eq!(precheck("1234", "4321"), Err(Outcome::Mismatch));
+        assert_eq!(precheck("12\n34", "12\n34"), Err(Outcome::BadInput));
+        // Refused before any process starts.
+        assert_eq!(set("1234".into(), "1243".into()), Outcome::Mismatch);
+        let mut s = String::from("secret");
+        wipe(&mut s);
+        assert!(s.is_empty());
     }
 }

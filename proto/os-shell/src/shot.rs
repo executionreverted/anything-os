@@ -410,6 +410,10 @@ fn scenes() -> Vec<(&'static str, u64, Setup)> {
         ("keys", 0, Box::new(|s, _, _| s.toggle_keysheet())),
         ("catalog", 5000, Box::new(|s, _, _| s.open_catalog())),
         ("onboarding", 1300, Box::new(|s, _, _| s.restart_onboarding())),
+        ("onboarding-password", 1300, Box::new(|s, _, _| s.shot_password(false, "", "", None))),
+        ("onboarding-password-typed", 1300, Box::new(|s, _, _| s.shot_password(false, "2468", "24", None))),
+        ("onboarding-password-mismatch", 1300, Box::new(|s, _, _| s.shot_password(false, "2468", "", Some(("ob_pw_mismatch", true))))),
+        ("onboarding-password-done", 1300, Box::new(|s, _, _| s.shot_password(true, "", "", Some(("ob_pw_done", false))))),
         ("overview", 300, Box::new(|s, _, _| s.overview.request())),
         ("bar-calendar", 300, Box::new(|s, _, _| s.open_bar_module(Module::Calendar))),
         (

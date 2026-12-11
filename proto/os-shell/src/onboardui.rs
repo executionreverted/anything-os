@@ -71,6 +71,36 @@ enum Msg {
     Region(&'static str, Result<String, String>),
     /// The time zone the network reported.
     Detected(Result<String, String>),
+    /// The password helper is done.
+    Password(crate::onboardpw::Outcome),
+}
+
+/// The password step: whether the account has one, and the two masked fields that set the first one
+/// right here (never in a terminal: setup covers the whole screen, a window would open behind it).
+#[derive(Default)]
+struct PwStep {
+    /// The account has a password (it had one, or it was just set here).
+    has: bool,
+    /// It was set in this step.
+    set: bool,
+    new: os_ui::keyfield::KeyField,
+    again: os_ui::keyfield::KeyField,
+    /// Typing goes to the second field.
+    on_again: bool,
+    busy: bool,
+}
+
+impl PwStep {
+    /// The fields still type (no password yet, nothing running).
+    fn open(&self) -> bool {
+        !self.has && !self.busy
+    }
+
+    fn clear(&mut self) {
+        self.new.clear();
+        self.again.clear();
+        self.on_again = false;
+    }
 }
 
 pub(crate) struct Onboard {
@@ -108,8 +138,8 @@ pub(crate) struct Onboard {
     note: Option<(String, Tone)>,
     /// When the key the tour waits for was pressed.
     hit: Option<Instant>,
-    /// The password step: the account has a password; the terminal that sets one was opened.
-    pw: (bool, bool),
+    /// The password step.
+    pw: PwStep,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
     /// The region steps: xkb layouts (code, name) and tz zones, loaded when their step opens.
@@ -168,7 +198,7 @@ impl Onboard {
             brief_made: false,
             note: None,
             hit: None,
-            pw: (false, false),
+            pw: PwStep::default(),
             layouts: Vec::new(),
             zones: Vec::new(),
             query: os_ui::keyfield::KeyField::new(),
@@ -310,6 +340,19 @@ fn caret() -> gpui::Div {
     div().flex_none().w(px(2.0)).h(px(22.0)).bg(style::text())
 }
 
+/// The words for what setting the password came to.
+fn password_words(o: crate::onboardpw::Outcome) -> &'static str {
+    use crate::onboardpw::Outcome;
+    match o {
+        Outcome::Done => "ob_pw_done",
+        Outcome::Mismatch => "ob_pw_mismatch",
+        Outcome::BadInput => "ob_pw_bad",
+        Outcome::NoPermission => "ob_pw_no_permission",
+        Outcome::HasOne => "ob_pw_has",
+        Outcome::Failed => "ob_pw_failed",
+    }
+}
+
 /// The height of a region list.
 fn list_h() -> f32 {
     LIST_ROWS as f32 * LIST_ROW + (LIST_ROWS - 1) as f32 * LIST_GAP
@@ -334,6 +377,20 @@ impl Shell {
         }
         let _ = std::fs::remove_file(onboard::state_dir().join("onboarded"));
         self.open_onboarding(Progress::new());
+    }
+
+    /// Shots: setup on its password step with what was typed and the note `note` (an i18n key; bad
+    /// when `bad`). `has` shows the step of an account that has a password.
+    #[cfg(test)]
+    pub(crate) fn shot_password(&mut self, has: bool, new: &str, again: &str, note: Option<(&'static str, bool)>) {
+        self.restart_onboarding();
+        self.onboard_go(Some(Step::Password));
+        let o = &mut self.onboard;
+        o.pw = PwStep { has, ..PwStep::default() };
+        o.pw.new.set_text(new);
+        o.pw.again.set_text(again);
+        o.pw.on_again = !new.is_empty();
+        o.note = note.map(|(k, bad)| (i18n::t(k).to_string(), if bad { Tone::Bad } else { Tone::Ok }));
     }
 
     fn open_onboarding(&mut self, p: Progress) {
@@ -457,8 +514,10 @@ impl Shell {
         o.sel = o.default_sel(step);
         o.note = None;
         o.hit = None;
-        if step == Step::Password {
-            o.pw = (crate::onboardpw::has_password(), false);
+        // The password fields never outlive their step.
+        o.pw.clear();
+        if step == Step::Password && !o.pw.busy {
+            o.pw = PwStep { has: crate::onboardpw::has_password(), ..PwStep::default() };
         }
         onboard::save(&onboard::state_dir(), &o.progress());
         if step == Step::Workspaces {
@@ -611,7 +670,8 @@ impl Shell {
             },
             Step::Name => self.save_name(),
             Step::Speed => self.apply_speed(),
-            Step::Password if !self.onboard.pw.0 && !self.onboard.pw.1 => return self.open_password(),
+            Step::Password if self.onboard.pw.busy => return,
+            Step::Password if !self.onboard.pw.has => return self.password_enter(),
             Step::Agent => self.onboard.paid = self.onboard.sel == 1,
             Step::Key if !self.onboard.key_ok => return self.save_key(),
             Step::Workspaces if !self.onboard.ws_applied => return self.apply_workspaces(),
@@ -627,15 +687,36 @@ impl Shell {
     }
 
     /// Esc: the step is left as it is (nothing saved) and setup goes on.
-    /// Opens the terminal where passwd asks for the new password (twice); Enter then goes on.
-    fn open_password(&mut self) {
+    /// Enter in the password step: on to the second field while it is empty, else the two go to the
+    /// helper (off the UI thread); the fields are cleared at once.
+    fn password_enter(&mut self) {
+        use crate::onboardpw::{precheck, Outcome};
         let o = &mut self.onboard;
-        o.note = Some(match crate::onboardpw::open_terminal(o.pw.0, i18n::t("ob_pw_title"), i18n::t("ob_pw_press_enter")) {
-            Ok(()) => {
-                o.pw.1 = true;
-                (i18n::t("ob_pw_opened").to_string(), Tone::Muted)
+        if !o.pw.on_again && !o.pw.new.text().is_empty() && o.pw.again.text().is_empty() {
+            o.pw.on_again = true;
+            return;
+        }
+        match precheck(o.pw.new.text(), o.pw.again.text()) {
+            Err(Outcome::BadInput) if o.pw.new.text().is_empty() => {
+                o.pw.on_again = false;
+                o.note = Some((i18n::t("ob_pw_empty").to_string(), Tone::Bad));
+                return;
             }
-            Err(e) => (e, Tone::Bad),
+            Err(e) => {
+                o.note = Some((i18n::t(password_words(e)).to_string(), Tone::Bad));
+                o.pw.again.clear();
+                o.pw.on_again = true;
+                return;
+            }
+            Ok(()) => {}
+        }
+        let (new, again) = (o.pw.new.text().to_string(), o.pw.again.text().to_string());
+        o.pw.clear();
+        o.pw.busy = true;
+        o.note = Some((i18n::t("ob_pw_setting").to_string(), Tone::Muted));
+        let tx = o.tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(Msg::Password(crate::onboardpw::set(new, again)));
         });
     }
 
@@ -967,6 +1048,22 @@ impl Shell {
                     log::warn!("[onboard] starter workspaces: {e}");
                     o.note = Some((i18n::tf("ob_make_failed", e), Tone::Bad));
                 }
+                Msg::Password(r) => {
+                    use crate::onboardpw::Outcome;
+                    o.pw.busy = false;
+                    if matches!(r, Outcome::Done | Outcome::HasOne) {
+                        o.pw.has = true;
+                        o.pw.set = r == Outcome::Done;
+                    }
+                    if o.step == Step::Password {
+                        let tone = match r {
+                            Outcome::Done => Tone::Ok,
+                            Outcome::HasOne => Tone::Muted,
+                            _ => Tone::Bad,
+                        };
+                        o.note = Some((i18n::t(password_words(r)).to_string(), tone));
+                    }
+                }
                 Msg::Region(what, Ok(v)) => log::info!("[onboard] {what} applied: {v}"),
                 Msg::Region(what, Err(e)) => log::warn!("[onboard] {what}: {e}"),
                 Msg::Detected(r) => {
@@ -1066,6 +1163,22 @@ impl Shell {
                 self.toggle_intent(i);
             }
             Step::Key if key == "tab" => o.provider = (o.provider + 1) % PAID.len(),
+            Step::Password if o.pw.open() => {
+                if key == "tab" {
+                    o.pw.on_again = !o.pw.on_again;
+                    return;
+                }
+                // A password is never copied or cut out of its field.
+                if (m.control || m.platform) && matches!(key, "c" | "x") {
+                    return;
+                }
+                let field = if o.pw.on_again { &mut o.pw.again } else { &mut o.pw.new };
+                field.set_max_chars(Some(128));
+                crate::field::key(field, key, typed, m, cx);
+                if matches!(o.note, Some((_, Tone::Bad))) {
+                    o.note = None;
+                }
+            }
             Step::Name | Step::Key => {
                 let field = if step == Step::Name { &mut o.name } else { &mut o.key };
                 field.set_max_chars(Some(if step == Step::Name { 40 } else { 400 }));
@@ -1446,16 +1559,52 @@ impl Shell {
                     )
                     .into_any_element()
             }
-            Step::Password => {
+            Step::Password if o.pw.has => {
                 let line = |ic: Icon, key: &'static str| div().flex().items_center().gap(px(10.0)).child(icon(ic, 13.0, style::muted())).child(sans(13.0, style::text(), i18n::t(key)));
-                let idle = if o.pw.0 { i18n::t("ob_pw_has") } else { i18n::t("ob_pw_none") };
+                div().flex().flex_col().gap(px(8.0)).child(line(Icon::Lock, "ob_pw_lock")).child(self.note_line(i18n::t("ob_pw_has"))).into_any_element()
+            }
+            Step::Password => {
+                // Two masked fields side by side: dots for what was typed, the caret in the one typing.
+                let pw = &o.pw;
+                let field = |again: bool| {
+                    let f = if again { &pw.again } else { &pw.new };
+                    let on = pw.on_again == again && !pw.busy;
+                    let n = f.text().chars().count();
+                    let inner = div().flex().items_center().gap(px(6.0)).min_w(px(0.0)).overflow_hidden();
+                    let inner = if n == 0 {
+                        inner.when(on, |d| d.child(caret())).child(sans(14.0, style::faint(), i18n::t(if again { "ob_pw_again_hint" } else { "ob_pw_new_hint" })))
+                    } else {
+                        inner.child(mono(14.0, style::text(), "•".repeat(n.min(40)))).when(on, |d| d.child(caret()))
+                    };
+                    div()
+                        .id(("ob-pw", again as usize))
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .h(px(46.0))
+                        .px(px(14.0))
+                        .flex()
+                        .items_center()
+                        .rounded(px(style::RADIUS))
+                        .bg(style::key())
+                        .border_1()
+                        .border_color(if on { style::edge_lit() } else { style::edge() })
+                        .cursor_text()
+                        .child(inner)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _e, _w, cx| {
+                                this.onboard.pw.on_again = again;
+                                cx.stop_propagation();
+                                cx.notify();
+                            }),
+                        )
+                };
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(8.0))
-                    .child(line(Icon::Lock, "ob_pw_lock"))
-                    .child(line(Icon::Shield, "ob_pw_admin"))
-                    .child(self.note_line(idle))
+                    .gap(px(10.0))
+                    .child(div().flex().gap(px(10.0)).child(field(false)).child(field(true)))
+                    .child(self.note_line(i18n::t("ob_pw_none")))
                     .into_any_element()
             }
             Step::Agent => {
@@ -1924,7 +2073,8 @@ impl Shell {
         let back = onboard::before(o.step, o.paid).map(|_| self.foot_key("ob-back", i18n::t("ob_back").sentence(), Some("ALT ←"), false, cx, Shell::onboard_back));
         let primary = match o.step {
             Step::Name if !o.name.text().trim().is_empty() => Some("ob_save"),
-            Step::Password if !o.pw.0 && !o.pw.1 => Some("ob_pw_set"),
+            Step::Password if o.pw.busy => None,
+            Step::Password if !o.pw.has => Some("ob_pw_set"),
             Step::Key if o.key_ok => Some("ob_continue"),
             Step::Key if !o.key.text().trim().is_empty() && !busy => Some("ob_test"),
             Step::Key => None,
