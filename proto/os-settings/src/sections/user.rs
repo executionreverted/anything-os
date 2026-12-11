@@ -34,11 +34,13 @@ pub struct PwSheet {
     /// What the helper said, when it refused.
     pub outcome: Option<Outcome>,
     pub presence: Presence,
+    /// Open the sheet once the account is read (`os-settings password`).
+    pub on_load: bool,
 }
 
 impl Default for PwSheet {
     fn default() -> Self {
-        PwSheet { open: false, change: false, texts: Default::default(), show: false, busy: false, tried: false, outcome: None, presence: Presence::new(Preset::Pop) }
+        PwSheet { open: false, change: false, texts: Default::default(), show: false, busy: false, tried: false, outcome: None, presence: Presence::new(Preset::Pop), on_load: false }
     }
 }
 
@@ -110,9 +112,18 @@ const SHEET_W: f32 = 420.0;
 
 impl Settings {
     pub(crate) fn load_user(&mut self, cx: &mut Context<Self>) {
-        self.read_once("user", cx, account::user, |this, r, _| match r {
-            Ok(u) => this.user.replace(u),
+        self.read_once("user", cx, account::user, |this, r, cx| match r {
+            Ok(u) => {
+                let change = u.has_password;
+                let changed = this.user.replace(u);
+                if std::mem::take(&mut this.pw.on_load) {
+                    this.open_pw(change, cx);
+                    return true;
+                }
+                changed
+            }
             Err(e) => {
+                this.pw.on_load = false;
                 this.user = Load::Failed(e.text());
                 true
             }

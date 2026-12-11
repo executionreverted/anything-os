@@ -80,16 +80,17 @@ fi
 hyprlock --config "$cfg/hyprlock-open.conf"
 /usr/bin/os-ctl away unlock 2>/dev/null
 # Unlocked without a password: offer to set one. Its default action (the toast's key, or a click on
-# it) opens Settings › User. Waits in the background so os-lock returns at once.
+# it) opens Settings › User with the password sheet up (`os-settings password`). Waits in the
+# background so os-lock returns at once.
 if grep -qs '"lang" *: *"tr' "$HOME/.config/os/settings.json"; then
-  key="ŞİFRE BELİRLE" title="Ekran kilidinin şifresi yok"
+  key="Şifre belirle" title="Ekran kilidinin şifresi yok"
   body="Bu bilgisayarın başındaki herkes Enter ile açabilir. Şifre ya da PIN belirlemek için tıkla."
 else
-  key="SET PASSWORD" title="Screen lock has no password"
+  key="Set password" title="Screen lock has no password"
   body="Anyone at this computer can open it with Enter. Click to set a password or PIN."
 fi
 (
   action=$(notify-send -a system -t 15000 -A "default=$key" "$title" "$body" 2>/dev/null)
-  [ "$action" = default ] && exec setsid os-settings user >/dev/null 2>&1
+  [ "$action" = default ] && exec setsid os-settings password >/dev/null 2>&1
 ) &
 exit 0

@@ -61,6 +61,8 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 pub const HEADER_H: f32 = os_ui::kit::m::HEADER_H;
+/// The argument that opens User with the password sheet up (os-lock's notice after an open unlock).
+pub const PASSWORD_ARG: &str = "password";
 /// Home layout (relative to the area under the header).
 
 pub enum Load<T> {
@@ -376,10 +378,13 @@ impl Settings {
             inputs.insert(f, input);
         }
         let arg = std::env::args().nth(1).or_else(|| std::env::var("OS_SETTINGS_SECTION").ok()).unwrap_or_default();
+        // `os-settings password` (the lock's "no password" notice): User, with the password sheet open.
+        let want_pw = arg.trim().eq_ignore_ascii_case(PASSWORD_ARG);
         let start = {
-            let a = arg.trim().to_lowercase();
+            let a = if want_pw { "user".to_string() } else { arg.trim().to_lowercase() };
             a.parse::<usize>().ok().and_then(|n| n.checked_sub(1)).filter(|n| *n < SECTIONS.len()).or_else(|| catalog::section_index(&a))
         };
+        let arg = if want_pw { String::new() } else { arg };
         let mut s = Self {
             focus: cx.focus_handle(),
             home: start.is_none(),
@@ -459,7 +464,7 @@ impl Settings {
             coll: Default::default(),
             cal: Default::default(),
             user: Load::Loading,
-            pw: Default::default(),
+            pw: sections::user::PwSheet { on_load: want_pw, ..Default::default() },
             updates: None,
             osup: None,
             osup_busy: None,
