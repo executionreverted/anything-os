@@ -552,7 +552,7 @@ pub const ENTRIES: &[Entry] = &[
         name: ("Welcome", "Hoş geldin"),
         about: ("Hello and the first steps on this OS", "Merhaba ve bu sistemde ilk adımlar"),
         category: "system",
-        sizes: &["4x2"],
+        sizes: &["3x2"],
         params: no_params,
         preview: none,
         plate: None,

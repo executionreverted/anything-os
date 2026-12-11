@@ -52,7 +52,7 @@ pub const KITS: &[Kit] = &[
         build: photos,
     },
     Kit { id: "picture", about: "one picture the user picks (file under ~/Pictures or ~/Documents)", params: &[p("file", P::Text), p("fit", P::Choice(FITS)), p("tone", P::Choice(TONES))], sizes: PHOTO_SIZES, build: picture },
-    Kit { id: "welcome", about: "hello and the first steps on this OS (Home's starter note)", params: &[], sizes: &["4x2"], build: welcome },
+    Kit { id: "welcome", about: "hello and the first steps on this OS (Home's starter note)", params: &[], sizes: &["3x2"], build: welcome },
     Kit { id: "guide", about: "the dot mark; a click opens the offline guide", params: &[], sizes: &["2x1"], build: guide },
 ];
 
@@ -84,8 +84,8 @@ const FIRST_STEPS: &[(&str, &str, &str, &str)] = &[
 fn welcome(cx: &Cx) -> Result<Value, String> {
     let steps: Vec<Value> = FIRST_STEPS.iter().map(|(k, ktr, v, vtr)| json!({ "key": cx.t(k, ktr), "value": cx.t(v, vtr) })).collect();
     let spec = col(vec![
-        el("Text", json!({ "key": "hello", "text": cx.t(WELCOME_EN, WELCOME_TR) })),
-        el("KeyValue", json!({ "key": "steps", "items": steps })),
+        el("Text", json!({ "key": "hello", "size": "lg", "text": cx.t(WELCOME_EN, WELCOME_TR) })),
+        el("KeyValue", json!({ "key": "steps", "items": steps, "align": "start" })),
     ]);
     Ok(json!({ "title": cx.t("Welcome", "Hoş geldin"), "spec": spec }))
 }
@@ -1051,7 +1051,7 @@ mod tests {
     fn the_welcome_note_and_the_guide_dot() {
         let en = expand_in(find("welcome").unwrap(), None, "", false).unwrap().args;
         let tr = expand_in(find("welcome").unwrap(), None, "", true).unwrap().args;
-        assert_eq!((en["size"].as_str(), en["title"].as_str(), tr["title"].as_str()), (Some("4x2"), Some("Welcome"), Some("Hoş geldin")));
+        assert_eq!((en["size"].as_str(), en["title"].as_str(), tr["title"].as_str()), (Some("3x2"), Some("Welcome"), Some("Hoş geldin")));
         for key in ["Super+A", "Alt+W", "Alt+Tab", "Super+/", "Super+,"] {
             assert!(super::FIRST_STEPS.iter().any(|s| s.2.contains(key) && s.3.contains(key)), "{key}");
         }

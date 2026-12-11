@@ -1521,6 +1521,6 @@ params = { repo = "rust-lang/rust" }
         assert_eq!(ids, ["ws-work-clock", "ws-work-cpu", "ws-work-welcome", "ws-work-guide"]);
         assert!(d.sens.seed.iter().all(|s| s["fresh"] == true), "only a fresh install gets them");
         let cells: Vec<&Value> = d.sens.seed.iter().map(|s| &s["cell"]).collect();
-        assert_eq!(cells, [&json!([0, 0]), &json!([2, 0]), &json!([0, 1]), &json!([0, 3])], "clock and CPU, the note under them, the dot under it");
+        assert_eq!(cells, [&json!([0, 0]), &json!([2, 0]), &json!([0, 1]), &json!([4, 0])], "clock, CPU and the dot on top, the note under them");
     }
 }

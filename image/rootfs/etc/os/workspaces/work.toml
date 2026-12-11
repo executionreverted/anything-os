@@ -37,7 +37,7 @@ web = false
 # The starter: catalog tiles placed once, after setup, in the language setup chose. `fresh`: only on a
 # fresh install; a desktop that was in use before keeps what it has (an older Home's todo tile stays).
 # They are ordinary tiles: right-click > Move to attic removes one for good, and the catalog (Super+T)
-# has each of them again. `cell = [col, row]`: clock and CPU on top, the note under them, the dot under it.
+# has each of them again. `cell = [col, row]`: clock, CPU and the dot on top, the note under them (all above the dock at 768 px).
 [[tiles.seed]]
 entry = "clock"
 cell = [0, 0]
@@ -57,7 +57,7 @@ fresh = true
 
 [[tiles.seed]]
 entry = "guide"
-cell = [0, 3]
+cell = [4, 0]
 fresh = true
 
 [habits]
