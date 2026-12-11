@@ -2190,16 +2190,6 @@ terminal-font: "$f14"
 message-font: "$f14"
 message-color: "$muted"
 
-+ label {
-    top = 30%
-    left = 30%
-    width = 40%
-    height = 24
-    text = "SELECT"
-    font = "$f14"
-    color = "$faint"
-}
-
 + boot_menu {
     top = 30%+40
     left = 30%
@@ -2224,7 +2214,7 @@ message-color: "$muted"
     left = 30%
     width = 40%
     height = 24
-    text = "BOOT IN %d"
+    text = "Boot in %d"
     font = "$f14"
     color = "$faint"
 }

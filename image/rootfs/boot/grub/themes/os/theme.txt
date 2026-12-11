@@ -5,16 +5,6 @@ terminal-font: "JetBrains Mono Regular 14"
 message-font: "JetBrains Mono Regular 14"
 message-color: "#8a8a8a"
 
-+ label {
-    top = 30%
-    left = 30%
-    width = 40%
-    height = 24
-    text = "SELECT"
-    font = "JetBrains Mono Regular 14"
-    color = "#4a4a4a"
-}
-
 + boot_menu {
     top = 30%+40
     left = 30%
@@ -39,7 +29,7 @@ message-color: "#8a8a8a"
     left = 30%
     width = 40%
     height = 24
-    text = "BOOT IN %d"
+    text = "Boot in %d"
     font = "JetBrains Mono Regular 14"
     color = "#4a4a4a"
 }
