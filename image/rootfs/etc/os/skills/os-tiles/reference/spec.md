@@ -24,7 +24,8 @@ element shows only when it is true). Never a Card at the root, never colour prop
   minutes under the keys, or says how to start).
 - People and media: Avatar, LinkCard (https), Image (dithered greyscale unless `tone: "color"`;
   `empty` is the line shown while `src` is empty, `edit: "file"` adds the icon key that opens the
-  tile's edit sheet at that param, a failed file says "Can't open: name"), NowPlaying (for a media
+  tile's edit sheet at that param, a failed file says "Can't open: name"; `run` with an allowed argv
+  makes the picture a key, `label` its tooltip), NowPlaying (for a media
   source; `cover: false` leaves the art out, `idle` is its empty state).
 - Generative: Pattern (halftone, hatch, dotfield, rings), Glyph (your own 0/1 bitmap, at most
   16x16, or the OS weather glyph of a code), Shape (hairlines on the 12-column grid).

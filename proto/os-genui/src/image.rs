@@ -4,11 +4,14 @@
 //! `tone: "mono"` (default) draws grayscale, dithered unless `dither: false`; `tone: "color"` keeps the
 //! colours (cover art, photos the user asked to see as they are). `src` may be a `{{binding}}`: when a
 //! live source changes it, the new picture loads in the background and the old one stays cached.
+//! `run` (an allowed argv, action.rs) makes the picture a key, `label` its tooltip:
+//!   {"type":"Image","props":{"src":"/usr/share/os/images/dot.png","run":["xdg-open","file:///usr/share/os/guide/index.html"]}}
 //!
 //! Sources ([`resolve`]):
 //! - https URLs (at most 8 MB, 15 s timeout);
 //! - local files (a path, `~/…` or a `file://` URL, percent-decoded) under ~/Pictures, ~/Documents or
-//!   the artifact's own `assets/` folder (relative paths resolve there);
+//!   the artifact's own `assets/` folder (relative paths resolve there), and the OS's own pictures
+//!   ([`SYSTEM_IMAGES`]: the dot mark, read-only system files);
 //! - media-player art (MPRIS `mpris:artUrl`): files under ~/.cache or /tmp, only when they are
 //!   regular files owned by the user, at most 8 MB, with an image extension (or none, as Chromium
 //!   writes them); the bytes must decode as an image.
@@ -43,6 +46,8 @@ const PLAIN_EDGE: u32 = 1600;
 const ART_EXTENSIONS: [&str; 6] = ["jpg", "jpeg", "png", "webp", "gif", "bmp"];
 /// The directory outside the home folder where players write their art.
 pub const ART_TMP: &str = "/tmp";
+/// The OS's own pictures (image/rootfs/usr/share/os/images): any tile may show them.
+pub const SYSTEM_IMAGES: &str = "/usr/share/os/images";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ImageState {
@@ -168,6 +173,11 @@ pub fn pictures_dir(home: &Path) -> PathBuf {
 /// is ~/Pictures and XDG_PICTURES_DIR). `tmp` is
 /// [`ART_TMP`] outside tests.
 pub fn resolve(src: &str, artifact_dir: &Path, home: &Path, tmp: &Path) -> Result<Origin, String> {
+    resolve_with(src, artifact_dir, home, tmp, Path::new(SYSTEM_IMAGES))
+}
+
+/// [`resolve`] with the OS's picture folder at `system` (tests).
+fn resolve_with(src: &str, artifact_dir: &Path, home: &Path, tmp: &Path, system: &Path) -> Result<Origin, String> {
     let src = src.trim();
     if is_blank(src) {
         return Err("no src".into());
@@ -193,13 +203,13 @@ pub fn resolve(src: &str, artifact_dir: &Path, home: &Path, tmp: &Path) -> Resul
     };
     let real = path.canonicalize().map_err(|e| format!("{}: {e}", path.display()))?;
     let under = |roots: &[PathBuf]| roots.iter().filter_map(|r| r.canonicalize().ok()).any(|r| real.starts_with(r));
-    if under(&[home.join("Pictures"), pictures_dir(home), home.join("Documents"), artifact_dir.join("assets")]) {
+    if under(&[home.join("Pictures"), pictures_dir(home), home.join("Documents"), artifact_dir.join("assets"), system.to_path_buf()]) {
         return Ok(Origin::Local(real));
     }
     if under(&[home.join(".cache"), tmp.to_path_buf()]) {
         return player_art(&real, home).map(|()| Origin::Local(real));
     }
-    Err(format!("{} is outside ~/Pictures, ~/Documents, the artifact's assets and player art (~/.cache, /tmp)", path.display()))
+    Err(format!("{} is outside ~/Pictures, ~/Documents, the artifact's assets, the OS's pictures and player art (~/.cache, /tmp)", path.display()))
 }
 
 /// The extra rules for media-player art under ~/.cache or /tmp. "Owned by the user" means owned by
@@ -249,12 +259,36 @@ fn fit_edge(img: DynamicImage, edge: u32) -> DynamicImage {
     img.resize_exact(((w as f32 * k) as u32).max(1), ((h as f32 * k) as u32).max(1), imageops::FilterType::Triangle)
 }
 
+/// A picture with transparency is a mark (a logo, the OS's dot), drawn the way the shell draws a
+/// workspace's logo: its opaque dark parts are the ink, its transparent parts leave the surface. Returns
+/// the luminance to print (dark = ink: the darkness scaled by the opacity), None for an opaque picture.
+fn mark(img: &DynamicImage) -> Option<GrayImage> {
+    if !img.color().has_alpha() {
+        return None;
+    }
+    let rgba = img.to_rgba8();
+    if rgba.pixels().all(|p| p[3] == 255) {
+        return None;
+    }
+    Some(GrayImage::from_fn(rgba.width(), rgba.height(), |x, y| {
+        let [r, g, b, a] = rgba.get_pixel(x, y).0;
+        let lum = (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32).round();
+        let ink = (255.0 - lum) * a as f32 / 255.0;
+        image::Luma([(255.0 - ink).round() as u8])
+    }))
+}
+
 /// Decodes and prepares an image for its look.
 pub fn process(bytes: &[u8], look: Look) -> Result<DynamicImage, String> {
     let decoded = image::load_from_memory(bytes).map_err(|e| e.to_string())?;
     Ok(match look {
         Look::Dither(tones) => {
-            let small = dither(&fit_edge(decoded, DITHER_EDGE).to_luma8(), tones);
+            let fitted = fit_edge(decoded, DITHER_EDGE);
+            let small = match mark(&fitted) {
+                // A mark prints in the ink on any surface: never the light-ink reversal a photo gets.
+                Some(luma) => dither(&luma, Tones { light_ink: false, ..tones }),
+                None => dither(&fitted.to_luma8(), tones),
+            };
             let (w, h) = small.dimensions();
             DynamicImage::ImageRgba8(imageops::resize(&small, w * DITHER_UPSCALE, h * DITHER_UPSCALE, imageops::FilterType::Nearest))
         }
@@ -448,6 +482,34 @@ impl<H: GenuiHost> Ren<'_, H> {
                 }
             }
         };
+        // `run`: the picture is a key that runs an allowed command (action.rs) when clicked, its `label` the
+        // tooltip (the Home starter's dot mark opens the guide).
+        let run = props::get(el, "run").map(crate::action::parse);
+        if let Some(Err(why)) = &run {
+            self.host.lint(Lint::Action(why.clone()));
+        }
+        let picture = match run {
+            Some(Ok(run)) => {
+                let key = format!("img-{path}");
+                let artifact = self.sc.artifact.to_string();
+                let label = props::text(el, "label");
+                div()
+                    .id(gpui::SharedString::from(key.clone()))
+                    .cursor_pointer()
+                    .when(!label.is_empty(), |d| d.tooltip(os_ui::icons::tip(label.clone())))
+                    .child(picture)
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(move |this: &mut H, _e, _w, cx| {
+                            // The picture handles its own press: the tile under it does not open.
+                            cx.stop_propagation();
+                            this.on_run(artifact.clone(), key.clone(), run.clone(), cx);
+                        }),
+                    )
+                    .into_any_element()
+            }
+            _ => picture,
+        };
         let caption = props::text(el, "caption");
         if caption.is_empty() {
             return picture;
@@ -478,6 +540,32 @@ mod tests {
         }
     }
 
+    /// A mark on a transparent ground (the dot) prints its shape in the ink and leaves the rest to the
+    /// surface, on paper and on graphite alike; an opaque picture keeps the photo rules.
+    #[test]
+    fn a_transparent_mark_prints_in_the_ink() {
+        let mut dot = RgbaImage::new(32, 32);
+        for (x, y, p) in dot.enumerate_pixels_mut() {
+            *p = if (8..24).contains(&x) && (8..24).contains(&y) { image::Rgba([0x15, 0x15, 0x13, 255]) } else { image::Rgba([0x15, 0x15, 0x13, 0]) };
+        }
+        let mut bytes = Vec::new();
+        DynamicImage::ImageRgba8(dot).write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png).unwrap();
+        let light = [0xec, 0xea, 0xe4, 0xff];
+        for tones in [Tones::PRINT, Tones { ink: light, paper: [0, 0, 0, 0], light_ink: true }] {
+            let out = process(&bytes, Look::Dither(tones)).unwrap().to_rgba8();
+            let (w, h) = out.dimensions();
+            assert_eq!(out.get_pixel(w / 2, h / 2).0, tones.ink, "the dot is ink");
+            assert_eq!(out.get_pixel(1, 1).0, tones.paper, "the ground is the surface");
+        }
+        assert!(mark(&DynamicImage::ImageRgb8(RgbImage::new(4, 4))).is_none(), "an opaque picture is no mark");
+        // The OS's own dot (the guide tile's picture): a round of ink in the middle, the corners bare.
+        let shipped = include_bytes!("../../../image/rootfs/usr/share/os/images/dot.png");
+        let out = process(shipped, Look::Dither(Tones::PRINT)).unwrap().to_rgba8();
+        let (w, h) = out.dimensions();
+        assert_eq!(out.get_pixel(w / 2, h / 2).0, Tones::PRINT.ink);
+        assert_eq!(out.get_pixel(2, 2).0, Tones::PRINT.paper);
+    }
+
     #[test]
     fn source_policy() {
         let home = temp("policy");
@@ -497,6 +585,14 @@ mod tests {
         assert!(resolve("ftp://x/y", &art, &home, &tmp).is_err());
         assert!(resolve("", &art, &home, &tmp).is_err());
         assert!(resolve("…", &art, &home, &tmp).is_err());
+        // The OS's own pictures (the dot mark), and nothing beside them.
+        let system = home.join("usr-share-os-images");
+        std::fs::create_dir_all(&system).unwrap();
+        std::fs::write(system.join("dot.png"), b"x").unwrap();
+        let dot = format!("file://{}", system.join("dot.png").display());
+        assert!(matches!(resolve_with(&dot, &art, &home, &tmp, &system), Ok(Origin::Local(_))));
+        assert!(resolve_with(&format!("{}/../secret.png", system.display()), &art, &home, &tmp, &system).is_err());
+        assert!(resolve(&dot, &art, &home, &tmp).is_err(), "only the real folder counts");
     }
 
     /// The picture folder XDG_PICTURES_DIR names is a picture folder too; one outside the home folder

@@ -348,6 +348,13 @@ impl Report {
         match ty {
             "Button" => self.check_button(props, path),
             "Keypad" => self.check_keypad(props, path),
+            // A picture that is a key: an allowed command (the Home starter's dot opens the guide).
+            "Image" if props.get("run").is_some_and(|r| !r.is_null()) => {
+                self.tools += 1;
+                if let Err(why) = action::parse(&props["run"]) {
+                    self.errors.push(format!("{path}.props.run: {why}"));
+                }
+            }
             "Form" => {
                 if let Some(to) = props.get("to").and_then(Value::as_str) {
                     self.written.push(to.to_string());
@@ -1377,6 +1384,12 @@ mod tests {
         assert!(evil.iter().any(|e| e.contains("not an allowed program")), "{evil:?}");
         let bound = ok(json!({"type": "Button", "props": {"label": "x", "run": ["playerctl", "-p", "{{player}}", "next"]}}));
         assert!(bound.iter().any(|e| e.contains("bindings")), "{bound:?}");
+        // A picture that is a key: the guide opens, anything else is refused like a Button's run.
+        assert_eq!(action::GUIDE, crate::kits::gallery::GUIDE_URL, "the guide tile opens the one page xdg-open allows");
+        let guide = json!(["xdg-open", action::GUIDE]);
+        assert!(ok(json!({"type": "Image", "props": {"src": "/usr/share/os/images/dot.png", "run": guide}})).is_empty());
+        let file = ok(json!({"type": "Image", "props": {"src": "/usr/share/os/images/dot.png", "run": ["xdg-open", "file:///etc/passwd"]}}));
+        assert!(file.iter().any(|e| e.contains("props.run")), "{file:?}");
     }
 
     #[test]

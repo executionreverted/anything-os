@@ -14,7 +14,7 @@
 //! |               | 0|1|toggle, set-default-sink / set-default-source NAME                               |
 //! | brightnessctl | [-q] [-d NAME] set VALUE                                                             |
 //! | notify-send   | [-u low|normal|critical] [-t MS] [-a NAME] SUMMARY [BODY]                             |
-//! | xdg-open      | exactly one https:// URL                                                             |
+//! | xdg-open      | exactly one https:// URL, or a page of the OS's own offline guide ([`GUIDE`])        |
 //! | os-ctl        | prompt, settings, new, heartbeat, connect                                            |
 //! | hyprctl       | dispatch with exactly one of these Lua dispatches (Hyprland's Lua config):           |
 //! |               | `hl.dsp.focus({ workspace = N })` (N 1..99) or                                     |
@@ -43,6 +43,21 @@ pub struct Run {
     pub argv: Vec<String>,
     /// An app that keeps running (launch and forget) rather than a command to wait for.
     pub detach: bool,
+}
+
+/// The OS's offline guide (image/rootfs/usr/share/os/guide), the one local page xdg-open may open: the
+/// system's own read-only files, never a path a tile chooses.
+pub const GUIDE: &str = "file:///usr/share/os/guide/index.html";
+
+/// A page of the guide: [`GUIDE`] itself or one of its other `.html` pages, with an optional `#anchor`.
+fn guide_page(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("file:///usr/share/os/guide/") else { return false };
+    let page = rest.split_once('#').map_or(rest, |(p, _)| p);
+    page.ends_with(".html")
+        && page.len() > ".html".len()
+        && page.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+        && !page.contains("..")
+        && !url.chars().any(|c| c.is_whitespace() || c == '%')
 }
 
 /// The programs a `run` may name.
@@ -89,7 +104,8 @@ pub fn check(argv: &[String]) -> Result<Run, String> {
         "notify-send" => notify_send(&args),
         "xdg-open" => match args.as_slice() {
             [url] if url.starts_with("https://") && !url.chars().any(char::is_whitespace) => Ok(()),
-            _ => Err("xdg-open takes exactly one https:// URL".into()),
+            [url] if guide_page(url) => Ok(()),
+            _ => Err(format!("xdg-open takes exactly one https:// URL (or the OS guide, {GUIDE})")),
         },
         "os-ctl" => match args.as_slice() {
             [cmd] if ["prompt", "settings", "new", "heartbeat", "connect"].contains(cmd) => Ok(()),
@@ -584,6 +600,24 @@ mod tests {
         assert!(parse(&json!(["os-term"])).unwrap().detach);
         assert!(parse(&json!(["xdg-open", "https://example.com"])).unwrap().detach);
         assert!(!parse(&json!(["playerctl", "next"])).unwrap().detach);
+    }
+
+    /// The one local page a tile may open is the OS's own guide (the Home starter's dot tile).
+    #[test]
+    fn xdg_open_opens_the_guide_and_no_other_file() {
+        assert!(parse(&json!(["xdg-open", GUIDE])).unwrap().detach);
+        assert!(parse(&json!(["xdg-open", "file:///usr/share/os/guide/index.html#keys"])).is_ok());
+        for bad in [
+            "file:///usr/share/os/guide/../../../etc/passwd",
+            "file:///usr/share/os/guide/..%2f..%2fetc/passwd.html",
+            "file:///usr/share/os/guide/guide.css",
+            "file:///usr/share/os/guide/.html",
+            "file:///usr/share/os/guide/a b.html",
+            "file:///usr/share/os/guidebook/index.html",
+            "file:///home/u/index.html",
+        ] {
+            assert!(parse(&json!(["xdg-open", bad])).is_err(), "{bad}");
+        }
     }
 
     #[test]

@@ -193,7 +193,7 @@
       }
     },
     "Image": {
-      "desc": "picture: grayscale and dithered by default, tone color for cover art and photos. src: https, ~/Pictures, ~/Documents, ~/artifacts/<id>/assets, or player art (file:// under ~/.cache or /tmp); a {{binding}} works, the picture reloads when it changes; an empty src draws an empty frame",
+      "desc": "picture: grayscale and dithered by default, tone color for cover art and photos. src: https, ~/Pictures, ~/Documents, ~/artifacts/<id>/assets, the OS pictures in /usr/share/os/images, or player art (file:// under ~/.cache or /tmp); a {{binding}} works, the picture reloads when it changes; an empty src draws an empty frame",
       "props": {
         "src": { "type": "string", "required": true },
         "tone": { "type": "string", "enum": ["mono", "color"], "desc": "mono (default: grayscale, dithered unless dither false) or color (full colour: album art, photos)" },
@@ -202,7 +202,9 @@
         "dither": { "type": "boolean", "desc": "Bayer-dithered print look for tone mono (default true)" },
         "height": { "type": "number", "min": 24, "max": 1080, "desc": "height in px outside a tile (inside a tile the visual fills the body)" },
         "empty": { "type": "text", "desc": "shown in place of the picture while src is empty (no picture yet)" },
-        "edit": { "type": "string", "desc": "a param of the tile (\"file\"): the empty and the failed state carry an icon key that opens the tile's edit sheet at it" }
+        "edit": { "type": "string", "desc": "a param of the tile (\"file\"): the empty and the failed state carry an icon key that opens the tile's edit sheet at it" },
+        "run": { "type": "array", "desc": "argv run when the picture is clicked, as a Button's run (allowed programs only, no {{bindings}})" },
+        "label": { "type": "text", "desc": "the picture's tooltip when it has run" }
       }
     },
     "Pattern": {
