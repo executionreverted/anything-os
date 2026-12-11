@@ -835,7 +835,7 @@ impl Settings {
             "shortcut_list" => Ctl::Open(self.shortcuts_summary()),
             "shortcut_add" => Ctl::Open(i18n::tf("sc_custom_n", t.user.custom.len())),
             "shortcuts_reset" if t.user.binds.is_empty() => Ctl::Off(i18n::t("sc_defaults").to_string()),
-            "shortcuts_reset" => Ctl::Action { label: i18n::t("reset").to_string(), value: i18n::tf("sc_changed_n", t.user.binds.len()), danger: true },
+            "shortcuts_reset" => Ctl::Action { icon: os_ui::icons::Icon::Restore, label: i18n::t("reset").to_string(), value: i18n::tf("sc_changed_n", t.user.binds.len()), danger: true },
             _ => Ctl::Hidden,
         }
     }

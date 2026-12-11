@@ -14,7 +14,7 @@ impl Settings {
 
     pub(super) fn about_ctl(&self, id: &str) -> Ctl {
         if id == "run_setup" {
-            return Ctl::Action { label: i18n::t("run_setup").to_string(), value: String::new(), danger: false };
+            return Ctl::Action { icon: os_ui::icons::Icon::Wand, label: i18n::t("run_setup").to_string(), value: String::new(), danger: false };
         }
         let Some(a) = self.about.ready() else { return Ctl::Loading };
         let known = |s: &str| if s.is_empty() { i18n::t("unknown").to_string() } else { s.to_string() };

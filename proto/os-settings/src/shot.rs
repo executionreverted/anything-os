@@ -50,7 +50,19 @@ fn shoot_late(
     setup: impl Fn(&mut Settings, &mut Window, &mut Context<Settings>) + 'static,
     late: impl Fn(&mut Settings),
 ) -> anyhow::Result<()> {
-    let window = cx.open_window(size(px(width), px(720.0)), |window, cx| {
+    shoot_at(cx, out, name, (width, 720.0), setup, move |s, _, _| late(s))
+}
+
+/// `shoot_late` at any window size, with the window and context in `late` (sheets that drive inputs).
+fn shoot_at(
+    cx: &mut HeadlessAppContext,
+    out: &Path,
+    name: &str,
+    (width, height): (f32, f32),
+    setup: impl Fn(&mut Settings, &mut Window, &mut Context<Settings>) + 'static,
+    late: impl Fn(&mut Settings, &mut Window, &mut Context<Settings>),
+) -> anyhow::Result<()> {
+    let window = cx.open_window(size(px(width), px(height)), |window, cx| {
         cx.new(|cx| {
             let mut s = Settings::new(window, cx);
             setup(&mut s, window, cx);
@@ -65,10 +77,13 @@ fn shoot_late(
     cx.run_until_parked();
     std::thread::sleep(std::time::Duration::from_millis(300));
     cx.run_until_parked();
-    window.update(cx, |s, _, cx| {
-        late(s);
+    window.update(cx, |s, window, cx| {
+        late(s, window, cx);
         cx.notify();
     })?;
+    // A second pass: inputs take the staged text on a draw.
+    cx.update_window(handle, |_, window, cx| window.draw(cx).clear(cx))?;
+    cx.run_until_parked();
     let image = cx.update_window(handle, |_, window, cx| {
         window.draw(cx).clear(cx);
         let image = window.render_to_image();
@@ -132,5 +147,91 @@ fn shot() {
     })
     .unwrap();
     // The GPU driver's threads outlive the headless app; leave without their destructors (WSL).
+    unsafe { libc::_exit(0) }
+}
+
+/// The account as the shots stage it (never the machine's).
+fn fake_user(has_password: bool) -> account::User {
+    account::User { login: "ada".into(), full_name: "Ada Lovelace".into(), admin: true, has_password }
+}
+
+/// The password row and sheet, in paper and graphite, on a small and a large screen:
+///   OS_SETTINGS_SHOT=/tmp/shots cargo test shot_password -- --ignored
+/// Writes settings-pw-<state>-<theme>-<w>x<h>.png. HOME is a temp folder (nothing of the user's is read).
+#[test]
+#[ignore]
+fn shot_password() {
+    use sections::user::PwText;
+    let Some(out) = std::env::var_os("OS_SETTINGS_SHOT").map(PathBuf::from) else { return };
+    std::fs::create_dir_all(&out).unwrap();
+    let home = std::env::temp_dir().join(format!("os-settings-shot-{}", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
+    std::env::set_var("HOME", &home);
+    std::env::set_var("OS_LANG", "en");
+    std::env::set_var("OS_MOTION", "off");
+    let themes = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../image/rootfs/usr/share/os/themes");
+    std::env::set_var("OS_THEMES_DIR", &themes);
+    let mut cx = HeadlessAppContext::with_platform(text_system(), Arc::new(()), gpui_platform::current_headless_renderer);
+    cx.update(|cx| os_ui::input::bind_keys(cx));
+    let user = catalog::section_index("user").unwrap();
+    type Stage = fn(&mut Settings, &mut Window, &mut Context<Settings>);
+    let states: [(&str, Stage); 7] = [
+        ("row-none", |s, _, _| s.user = Load::Ready(fake_user(false))),
+        ("row-set", |s, _, _| {
+            s.user = Load::Ready(fake_user(true));
+            s.row_msg = Some(("password", Ok(i18n::t("pw_changed").to_string())));
+        }),
+        ("sheet-set", |s, _, cx| {
+            s.user = Load::Ready(fake_user(false));
+            s.open_pw(false, cx);
+        }),
+        ("sheet-set-mismatch", |s, _, cx| {
+            s.user = Load::Ready(fake_user(false));
+            s.open_pw(false, cx);
+            s.pw.texts[PwText::New as usize] = "2468".into();
+            s.pw.texts[PwText::Confirm as usize] = "2486".into();
+            s.field = Some(Field::Pw(PwText::Confirm));
+        }),
+        ("sheet-change", |s, _, cx| {
+            s.user = Load::Ready(fake_user(true));
+            s.open_pw(true, cx);
+            s.pw.texts[PwText::Current as usize] = "1357".into();
+            s.pw.texts[PwText::New as usize] = "correct horse".into();
+            s.field = Some(Field::Pw(PwText::New));
+            s.set_pw_shown(true, cx);
+        }),
+        ("sheet-change-wrong", |s, _, cx| {
+            s.user = Load::Ready(fake_user(true));
+            s.open_pw(true, cx);
+            s.pw.texts[PwText::New as usize] = "2468".into();
+            s.pw.texts[PwText::Confirm as usize] = "2468".into();
+            s.pw.tried = true;
+            s.pw.outcome = Some(pwcode::Outcome::WrongCurrent);
+        }),
+        ("sheet-no-permission", |s, _, cx| {
+            s.user = Load::Ready(fake_user(false));
+            s.open_pw(false, cx);
+            s.pw.texts[PwText::New as usize] = "2468".into();
+            s.pw.texts[PwText::Confirm as usize] = "2468".into();
+            s.pw.tried = true;
+            s.pw.outcome = Some(pwcode::Outcome::NoPermission);
+            s.field = Some(Field::Pw(PwText::Confirm));
+        }),
+    ];
+    for theme in ["paper", "graphite"] {
+        std::env::set_var("OS_THEME", theme);
+        os_ui::look::invalidate();
+        for (w, h) in [(1024.0, 768.0), (1920.0, 1080.0)] {
+            for (state, stage) in states {
+                let name = format!("settings-pw-{state}-{theme}-{w}x{h}");
+                shoot_at(&mut cx, &out, &name, (w, h), move |s, _, cx| s.open_section(user, cx), move |s, window, cx| {
+                    stage(s, window, cx);
+                    s.pw.presence.step(s.pw.open, true);
+                })
+                .unwrap();
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&home);
     unsafe { libc::_exit(0) }
 }

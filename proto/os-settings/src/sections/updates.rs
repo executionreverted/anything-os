@@ -1,8 +1,10 @@
 //! Updates. The OS itself (os-update): signed releases from GitHub, CHECK, INSTALL (now, or at the
 //! next start), channel, daily check, ROLL BACK, what a release changes and the history. System
 //! packages: `checkupdates` counts what is pending (against a private copy of the package databases);
-//! UPDATE opens a terminal running `os-update system apply` (Arch news first, a confirmation, keyring
-//! first, full upgrades only). Nothing updates silently.
+//! Update opens a terminal in front of Settings running `os-update system apply` (Arch news first, a
+//! confirmation, keyring first, full upgrades only). It stays a terminal on purpose: pacman's prompts
+//! (replacing packages, importing keys, conflicts) and its output are pacman's own, and the user reads
+//! the news and answers there. Nothing updates silently.
 use super::{list_row, opts, Body, Ctl, Val};
 use crate::{account, i18n, osupdate, sys, ui, Load, Settings};
 use gpui::{div, prelude::*, px, Context};
@@ -139,9 +141,9 @@ impl Settings {
                     Some(Load::Ready(0)) => i18n::t("up_to_date").to_string(),
                     Some(Load::Ready(n)) => i18n::tf("n_pending", n),
                 };
-                Ctl::Action { label: i18n::t("check").to_string(), value, danger: false }
+                Ctl::Action { icon: os_ui::icons::Icon::Refresh, label: i18n::t("check").to_string(), value, danger: false }
             }
-            "updates_run" => Ctl::Action { label: i18n::t("update").to_string(), value: String::new(), danger: false },
+            "updates_run" => Ctl::Action { icon: os_ui::icons::Icon::Download, label: i18n::t("update").to_string(), value: String::new(), danger: false },
             _ => Ctl::Hidden,
         }
     }
@@ -179,14 +181,14 @@ impl Settings {
                 } else {
                     String::new()
                 };
-                Ctl::Action { label: i18n::t("check").to_string(), value, danger: false }
+                Ctl::Action { icon: os_ui::icons::Icon::Refresh, label: i18n::t("check").to_string(), value, danger: false }
             }
             "upd_install" => match (st["pending_boot"].as_str(), offer) {
                 (Some(v), _) => Ctl::Info(i18n::tf("upd_at_restart", v)),
                 (None, Some(o)) => {
                     let mb = o["size"].as_u64().unwrap_or(0).div_ceil(1 << 20);
                     let value = if o["downloaded"].as_bool() == Some(true) { i18n::t("upd_downloaded").to_string() } else { format!("{mb} MB") };
-                    Ctl::Action { label: i18n::t("upd_install").to_string(), value, danger: false }
+                    Ctl::Action { icon: os_ui::icons::Icon::Download, label: i18n::t("upd_install").to_string(), value, danger: false }
                 }
                 _ => Ctl::Hidden,
             },
@@ -195,7 +197,7 @@ impl Settings {
             "upd_auto" => Ctl::Toggle(st["auto_check"].as_bool().unwrap_or(true)),
             "upd_rollback" if st["can_rollback"].as_bool() == Some(true) => {
                 let to = st["previous"][0].as_str().map(|p| if p == "image" { i18n::t("upd_image_short").to_string() } else { p.to_string() }).unwrap_or_default();
-                Ctl::Action { label: i18n::t("upd_rollback").to_string(), value: i18n::tf("upd_to", to), danger: true }
+                Ctl::Action { icon: os_ui::icons::Icon::Undo, label: i18n::t("upd_rollback").to_string(), value: i18n::tf("upd_to", to), danger: true }
             }
             _ => Ctl::Hidden,
         }
@@ -206,7 +208,8 @@ impl Settings {
             ("updates_check", Val::Press) => self.check_updates(cx),
             ("updates_run", Val::Press) => {
                 let title = i18n::t("sec_updates").to_string();
-                self.row_work(id, Some(i18n::t("opened_terminal").to_string()), cx, move || sys::terminal(&title, account::UPDATE_SCRIPT).map_err(|e| e.text()), |this, _| this.updates = None);
+                // The terminal itself comes up in front; only a failure to open it is worth words here.
+                self.row_work(id, None, cx, move || sys::terminal(&title, account::UPDATE_SCRIPT).map_err(|e| e.text()), |this, _| this.updates = None);
             }
             ("upd_check", Val::Press) => self.os_work(id, cx, || osupdate::check().map(|_| String::new())),
             ("upd_install", Val::Press) => {

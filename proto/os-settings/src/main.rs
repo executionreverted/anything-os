@@ -31,6 +31,7 @@ mod osupdate;
 mod power;
 mod prefs;
 mod providers;
+mod pwcode;
 mod region;
 mod sections;
 mod snapshots;
@@ -129,6 +130,8 @@ pub enum Field {
     SttPath,
     /// The Connect account sheet (sections/calendar.rs).
     Cal(sections::calendar::CalText),
+    /// The password sheet (sections/user.rs).
+    Pw(sections::user::PwText),
 }
 
 /// Fields that take several lines.
@@ -136,9 +139,10 @@ fn multi_line(f: Field) -> bool {
     matches!(f, Field::Job(sections::jobs::JobText::Prompt) | Field::Ws(sections::workspaces::WsText::Brief) | Field::MemEdit | Field::KeyText)
 }
 
-const FIELDS: [Field; 28] = {
+const FIELDS: [Field; 31] = {
     use sections::calendar::CalText;
     use sections::jobs::JobText;
+    use sections::user::PwText;
     use sections::workspaces::WsText;
     [
         Field::Password,
@@ -169,6 +173,9 @@ const FIELDS: [Field; 28] = {
         Field::Cal(CalText::User),
         Field::Cal(CalText::Password),
         Field::Cal(CalText::Google),
+        Field::Pw(PwText::Current),
+        Field::Pw(PwText::New),
+        Field::Pw(PwText::Confirm),
     ]
 };
 
@@ -306,6 +313,8 @@ pub struct Settings {
     pub cal: sections::calendar::CalPage,
     // user, updates
     pub user: Load<account::User>,
+    /// The password sheet (sections/user.rs).
+    pub pw: sections::user::PwSheet,
     /// None until checked.
     pub updates: Option<Load<usize>>,
     /// os-update's status (sections/updates.rs) and the os-update verb running now.
@@ -352,7 +361,7 @@ impl Settings {
                     Field::Picker => i.set_text_style(style::sans(), 14.0, 16.0, cx),
                     _ => i.set_text_style(style::mono(), 13.0, 16.0, cx),
                 }
-                i.set_masked(matches!(f, Field::Password | Field::Secret | Field::Cal(sections::calendar::CalText::Password)), cx);
+                i.set_masked(matches!(f, Field::Password | Field::Secret | Field::Cal(sections::calendar::CalText::Password) | Field::Pw(_)), cx);
                 i
             });
             cx.subscribe(&input, move |this, input, ev: &TextInputEvent, cx| this.field_event(f, input, ev, cx)).detach();
@@ -450,6 +459,7 @@ impl Settings {
             coll: Default::default(),
             cal: Default::default(),
             user: Load::Loading,
+            pw: Default::default(),
             updates: None,
             osup: None,
             osup_busy: None,
@@ -574,7 +584,7 @@ impl Settings {
         let every = match self.section_id() {
             "sound" | "bluetooth" => 2,
             "network" | "notifications" => 4,
-            // The password is set in a terminal; the row follows when it is done.
+            // The password can also be set elsewhere (setup); the row follows.
             "user" => 4,
             "power" => 15,
             // The agent saves memories while the section is open.
@@ -700,6 +710,7 @@ impl Settings {
         self.mem.editing = None;
         self.ext.edit = None;
         self.cal.form = None;
+        self.close_pw();
     }
 
     /// Arms a destructive key; returns true on the second press (then disarms).
@@ -729,6 +740,20 @@ impl Settings {
         }
         // A focused input takes typing (its own keys, Enter and Esc arrive as its events); Tab moves
         // between the hidden network's two fields, Space on the empty search opens the selected key.
+        // The password sheet holds the keyboard while it is open: Tab moves between its fields, Enter
+        // saves, Esc cancels (in a field they arrive as its events).
+        if self.pw.open {
+            match (key, self.field) {
+                ("tab", Some(Field::Pw(t))) => self.field = Some(Field::Pw(self.pw.next(t))),
+                ("tab", _) => self.field = Some(Field::Pw(self.pw.fields()[0])),
+                ("escape", None) => self.close_pw(),
+                ("enter", None) => self.save_pw(cx),
+                _ => return,
+            }
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if let Some(field) = self.field {
             if key == "tab" && self.hidden_open {
                 self.field = Some(if field == Field::HiddenSsid { Field::Password } else { Field::HiddenSsid });
@@ -776,6 +801,8 @@ impl Settings {
             Field::Ext => self.ext.edit.as_mut().map(|(_, t)| t),
             Field::SttPath => Some(&mut self.stt.typed),
             Field::Cal(t) => self.cal.form.as_mut().map(|f| f.text_mut(t)),
+            Field::Pw(t) if self.pw.open => Some(&mut self.pw.texts[t as usize]),
+            Field::Pw(_) => None,
         }
     }
 
@@ -788,8 +815,15 @@ impl Settings {
         match ev {
             TextInputEvent::Changed => {
                 let text = input.read(cx).text().to_string();
+                let mut typed = false;
                 if let Some(buf) = self.text_mut(field) {
+                    // The view setting an input to its own buffer is no change.
+                    typed = *buf != text;
                     *buf = text;
+                }
+                // Typing again clears what the password helper said.
+                if typed && matches!(field, Field::Pw(_)) {
+                    self.pw.outcome = None;
                 }
                 if let Some(p) = self.picker.as_mut().filter(|_| field == Field::Picker) {
                     p.sel = 0;
@@ -811,6 +845,7 @@ impl Settings {
                 Field::Ext => self.save_ext_text(cx),
                 Field::SttPath => self.add_custom_model(cx),
                 Field::Cal(t) => self.cal_submit(t, cx),
+                Field::Pw(t) => self.pw_enter(t, cx),
                 Field::Picker => {
                     let sel = self.picker.as_ref().map_or(0, |p| p.sel);
                     if let Some((value, _)) = self.picker_items().into_iter().nth(sel) {
@@ -845,6 +880,7 @@ impl Settings {
                 Field::Ext => self.close_ext_edit(),
                 Field::SttPath => self.field = None,
                 Field::Cal(_) => self.close_cal_form(),
+                Field::Pw(_) => self.close_pw(),
             },
             TextInputEvent::Mention(_) => return,
         }
@@ -1380,10 +1416,17 @@ impl Render for Settings {
         if self.cursor >= self.nav.len() {
             self.cursor = self.nav.len().saturating_sub(1);
         }
+        // The password sheet rises over the window (frames only while it moves).
+        let pw_p = self.pw.presence.step(self.pw.open, os_ui::look::look().reduce_motion);
+        if self.pw.presence.moving() {
+            window.request_animation_frame();
+        }
+        let pw_sheet = self.pw.presence.visible().then(|| self.pw_sheet(pw_p, cx));
 
         div()
             .id("os-settings")
             .track_focus(&self.focus)
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -1397,6 +1440,7 @@ impl Render for Settings {
             .capture_action(cx.listener(|this, _: &input::Right, _w, cx| this.arrow("right", cx)))
             .child(self.header(window.is_window_active(), cx))
             .child(area)
+            .children(pw_sheet)
     }
 }
 

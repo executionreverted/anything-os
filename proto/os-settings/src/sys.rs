@@ -399,11 +399,20 @@ pub fn spawn(prog: &str, args: &[&str]) -> Result<(), CmdErr> {
     Ok(())
 }
 
-/// Opens os-term running `script` in sh. The window stays open until Enter, so the user can read
-/// the outcome (password changes, updates). `$1` in the script is the closing hint.
+/// The class of the terminals Settings opens: Hyprland floats it centred and focused in front of Settings
+/// (hyprland.lua, os-float-popup), never tiled behind the floating Settings window.
+pub const TERMINAL_CLASS: &str = "os-popup";
+
+/// os-term's arguments for `script` in sh, with the closing hint as `$1`.
+fn terminal_args<'a>(title: &'a str, full: &'a str, hint: &'a str) -> [&'a str; 10] {
+    ["--class", TERMINAL_CLASS, "--title", title, "-e", "sh", "-c", full, "sh", hint]
+}
+
+/// Opens os-term running `script` in sh, in front of Settings. The window stays open until Enter, so the
+/// user can read the outcome (system updates).
 pub fn terminal(title: &str, script: &str) -> Result<(), CmdErr> {
     let full = format!("{script}; printf '\\n%s' \"$1\"; read -r _");
-    spawn("os-term", &["--title", title, "-e", "sh", "-c", &full, "sh", crate::i18n::t("press_enter")])
+    spawn("os-term", &terminal_args(title, &full, crate::i18n::t("press_enter")))
 }
 
 /// Hands a prompt to the OS agent through the shell's inbox (`os-ctl say`).
@@ -512,6 +521,37 @@ mod tests {
         assert!(merge_json(&p, Map::new()).is_err());
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "{ not json");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The text of the `hl.window_rule` named `name` in the Lua config (up to its closing brace).
+    fn lua_rule<'a>(lua: &'a str, name: &str) -> &'a str {
+        let at = lua.find(&format!("name = \"{name}\"")).unwrap_or_else(|| panic!("no rule {name}"));
+        let rest = &lua[at..];
+        &rest[..rest.find("})").expect("the rule closes")]
+    }
+
+    #[test]
+    fn what_settings_opens_comes_up_in_front_of_it() {
+        let lua = include_str!("../../../image/rootfs/etc/os/hypr/hyprland.lua");
+        // Settings floats, so a window that tiles would open behind it.
+        let settings = lua_rule(lua, "os-float-settings");
+        assert!(settings.contains("^(os-settings)$") && settings.contains("float = true"));
+        // Its terminals (system updates) carry the popup class, which floats centred and keeps the focus a
+        // new window takes; a newer floating window stacks above the older ones.
+        assert_eq!(&terminal_args("Updates", "true", "Press Enter")[..2], &["--class", TERMINAL_CLASS]);
+        let popup = lua_rule(lua, "os-float-popup");
+        assert!(popup.contains(&format!("^({TERMINAL_CLASS})$")) && popup.contains("float = true") && popup.contains("center = true"));
+        assert!(!popup.contains("no_initial_focus"));
+        // Anything else it opens (Files for a folder, an editor) floats over it on open instead of tiling.
+        assert!(lua.contains(r#"["os-settings"] = true"#));
+        let hook = lua.split("local function os_over_panel").nth(1).expect("the over-panel hook");
+        let hook = &hook[..hook.find("\nend\n").expect("the hook ends")];
+        assert!(hook.contains(r#"hl.dsp.window.float({ action = "set", window = sel })"#) && hook.contains("hl.dsp.window.center({ window = sel })"));
+        assert!(hook.contains("w.floating") && hook.contains("o.workspace.id == ws"));
+        let open = lua.split(r#"pcall(hl.on, "window.open", function(w)"#).nth(1).expect("the window.open hook");
+        let open = &open[..open.find("end)").expect("the hook ends")];
+        assert!(open.contains("pcall(os_over_panel, w)") && open.contains("pcall(os_fit_float, w)"));
+        assert!(open.find("os_over_panel").unwrap() < open.find("os_fit_float").unwrap());
     }
 
     #[test]

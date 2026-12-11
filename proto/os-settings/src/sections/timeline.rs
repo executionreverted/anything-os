@@ -56,7 +56,7 @@ impl Settings {
         match id {
             "tl_record" => Ctl::Toggle(!p.paused),
             "tl_days" => Ctl::Level { v: p.days as f64, min: 1.0, max: MAX_DAYS as f64, step: 1.0, text: i18n::tf("n_days", p.days) },
-            "tl_exclude" => Ctl::Action {
+            "tl_exclude" => Ctl::Action { icon: os_ui::icons::Icon::Rename,
                 label: i18n::t("tl_edit").to_string(),
                 value: i18n::tf("tl_excluded", p.exclude_apps.len() + p.exclude_titles.len()),
                 danger: false,
@@ -67,8 +67,8 @@ impl Settings {
                 Ctl::Level { v: self.tl.pick as f64, min: 0.0, max: (days.len() - 1) as f64, step: 1.0, text: day_text(d, *n) }
             }
             "tl_delete_day" if days.is_empty() => Ctl::Hidden,
-            "tl_delete_day" => Ctl::Action { label: i18n::t("tl_delete").to_string(), value: String::new(), danger: true },
-            "tl_delete_all" => Ctl::Action { label: i18n::t("tl_delete_all_key").to_string(), value: sys::fmt_bytes(self.tl.bytes), danger: true },
+            "tl_delete_day" => Ctl::Action { icon: os_ui::icons::Icon::Trash, label: i18n::t("tl_delete").to_string(), value: String::new(), danger: true },
+            "tl_delete_all" => Ctl::Action { icon: os_ui::icons::Icon::Trash, label: i18n::t("tl_delete_all_key").to_string(), value: sys::fmt_bytes(self.tl.bytes), danger: true },
             _ => Ctl::Hidden,
         }
     }

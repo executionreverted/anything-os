@@ -31,7 +31,7 @@ impl Settings {
             Load::Ready(t) => t,
         };
         match id {
-            "timezone" => Ctl::Action { label: i18n::t("change").to_string(), value: t.zone.replace('_', " "), danger: false },
+            "timezone" => Ctl::Action { icon: os_ui::icons::Icon::Clock, label: i18n::t("change").to_string(), value: t.zone.replace('_', " "), danger: false },
             "ntp" if !t.can_ntp => Ctl::Off(i18n::t("ntp_unavailable").to_string()),
             "ntp" => Ctl::Toggle(t.ntp),
             _ => Ctl::Hidden,

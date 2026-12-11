@@ -1,8 +1,9 @@
-//! The user account (name, administrator, whether it has a password) and system updates. Password
-//! changes and updates run in a terminal: `passwd` and `sudo pacman -Syu` ask for passwords themselves
-//! (PAM, sudo), so no password ever passes through Settings, and nothing is updated without the user
-//! watching. The session signs in automatically (tty1 autologin); the password guards the lock screen
-//! (os-lock), so a short PIN is fine. SSH never accepts it (keys only, /etc/ssh/sshd_config.d/10-os.conf).
+//! The user account (name, administrator, whether it has a password) and system updates. The password
+//! is set in Settings' own sheet (sections/user.rs) through the helper os-passwd (`sudo -n`, src/pwcode.rs):
+//! it goes to the helper's stdin, is checked and set there, and is never kept or logged here. System
+//! updates run in a terminal in front of Settings (`sudo pacman -Syu` shows the news, the list and asks).
+//! The session signs in automatically (tty1 autologin); the password guards the lock screen (os-lock), so
+//! a short PIN is fine. SSH never accepts it (keys only, /etc/ssh/sshd_config.d/10-os.conf).
 use crate::sys::{run, CmdErr};
 use std::process::{Command, Stdio};
 
@@ -35,14 +36,9 @@ pub fn passwd_status(line: &str) -> &str {
     line.split_whitespace().nth(1).unwrap_or("")
 }
 
-/// The terminal command that sets or changes the password. `passwd` asks for the old password, which a
-/// locked (never set) account does not have, so the first one is set as root (sudo asks if it must).
-pub fn passwd_script(u: &User) -> String {
-    if u.has_password {
-        "passwd".into()
-    } else {
-        format!("sudo passwd {}", u.login)
-    }
+/// Sets the account's password through the helper (`current` is "" when it has none yet).
+pub fn set_password(current: &str, new: &str, confirm: &str) -> crate::pwcode::Outcome {
+    crate::pwcode::run(&crate::prefix::helper("os-passwd"), current, new, confirm)
 }
 
 /// os-update shows the Arch news, the list and asks first (keyring first, full upgrades only).
@@ -78,8 +74,8 @@ mod tests {
         assert_eq!(gecos_name("ada:x:1000:1000:Ada Lovelace,,,:/home/ada:/bin/bash"), "Ada Lovelace");
         assert_eq!(gecos_name("ada:x:1000:1000::/home/ada:/bin/bash"), "");
         assert_eq!(passwd_status("cnr L 2026-12-02 -1 -1 -1 -1"), "L");
-        let u = User { login: "ada".into(), full_name: String::new(), admin: true, has_password: false };
-        assert_eq!(passwd_script(&u), "sudo passwd ada");
-        assert_eq!(passwd_script(&User { has_password: true, ..u }), "passwd");
+        assert_eq!(passwd_status("cnr P 2026-12-11 0 99999 7 -1"), "P");
+        assert_eq!(passwd_status("cnr NP 2026-12-11 0 99999 7 -1"), "NP");
+        assert_eq!(passwd_status(""), "");
     }
 }

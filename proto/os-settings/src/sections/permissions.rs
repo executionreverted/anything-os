@@ -64,7 +64,7 @@ impl Settings {
                 Load::Failed(e) => Ctl::Off(e.clone()),
                 Load::Ready(a) => Ctl::Toggle(a.sudo),
             },
-            "forget_approvals" => Ctl::Action { label: i18n::t("forget").to_string(), value: String::new(), danger: false },
+            "forget_approvals" => Ctl::Action { icon: os_ui::icons::Icon::Erase, label: i18n::t("forget").to_string(), value: String::new(), danger: false },
             "grants" => match &self.grants {
                 Load::Ready(l) => Ctl::Open(l.len().to_string()),
                 Load::Loading => Ctl::Loading,

@@ -62,8 +62,8 @@ impl Settings {
     pub(super) fn appearance_ctl(&self, id: &str) -> Ctl {
         match id {
             "theme" => Ctl::Choice(self.themes.iter().map(|c| (c.name.clone(), card_name(c))).collect(), self.prefs.theme.clone()),
-            "theme_new" => Ctl::Action { label: i18n::t("theme_new").to_string(), value: String::new(), danger: false },
-            "theme_folder" => Ctl::Action { label: i18n::t("open").to_string(), value: String::new(), danger: false },
+            "theme_new" => Ctl::Action { icon: os_ui::icons::Icon::Plus, label: i18n::t("theme_new").to_string(), value: String::new(), danger: false },
+            "theme_folder" => Ctl::Action { icon: os_ui::icons::Icon::FolderOpen, label: i18n::t("open").to_string(), value: String::new(), danger: false },
             "look" => Ctl::Choice(opts(&[("auto", "look_auto"), ("full", "look_full"), ("lean", "look_lean")]), self.prefs.look.clone()),
             "reduce_motion" => Ctl::Toggle(self.prefs.reduce_motion),
             // Reduce motion and turbo already silence them.
@@ -122,7 +122,7 @@ impl Settings {
                 let (min, max) = os_ui::look::DOCK_SCALE;
                 Ctl::Level { v: v as f64, min: min as f64, max: max as f64, step: os_ui::look::DOCK_SCALE_STEP as f64, text: format!("{v} %") }
             }
-            "theme_reset" => Ctl::Action { label: i18n::t("reset").to_string(), value: String::new(), danger: true },
+            "theme_reset" => Ctl::Action { icon: os_ui::icons::Icon::Restore, label: i18n::t("reset").to_string(), value: String::new(), danger: true },
             _ => {
                 let Some((key, step, unit)) = SIZES.iter().find(|(k, _, _)| *k == id) else { return Ctl::Hidden };
                 match &self.theme {

@@ -63,11 +63,22 @@ pub fn module() -> Div {
 
 /// A worded key. `on` = latched / selected: os-files' latched key, a key cap with the lit seam.
 pub fn key(id: impl Into<SharedString>, text: impl AsRef<str>, on: bool) -> Stateful<Div> {
+    key_with(id, None, text, on)
+}
+
+/// A key that acts (a row's action, a sheet's Save): its icon first, then its words.
+pub fn text_key(id: impl Into<SharedString>, glyph: Icon, text: impl AsRef<str>) -> Stateful<Div> {
+    key_with(id, Some(glyph), text, false)
+}
+
+fn key_with(id: impl Into<SharedString>, glyph: Option<Icon>, text: impl AsRef<str>, on: bool) -> Stateful<Div> {
     let id: SharedString = id.into();
     div()
         .id(id)
         .h(px(KEY_H))
-        .px(px(14.0))
+        .pl(px(if glyph.is_some() { 10.0 } else { 14.0 }))
+        .pr(px(14.0))
+        .gap(px(8.0))
         .flex()
         .flex_none()
         .items_center()
@@ -86,6 +97,7 @@ pub fn key(id: impl Into<SharedString>, text: impl AsRef<str>, on: bool) -> Stat
                 .hover(|s| s.bg(style::key_hover()).border_color(style::edge_lit()))
                 .active(|s| s.bg(style::key_hover()).border_color(style::edge_lit()))
         })
+        .children(glyph.map(|g| icon(g, 14.0, style::text())))
         .child(text.as_ref().sentence())
 }
 

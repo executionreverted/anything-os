@@ -17,7 +17,7 @@ impl Settings {
             "ui_sound_level" if p.ui_sounds == "off" => Ctl::Off(i18n::t("sounds_are_off").to_string()),
             "ui_sound_level" => Ctl::Level { v: p.ui_sound_level, min: 0.0, max: 1.0, step: 0.1, text: format!("{:.0}%", p.ui_sound_level * 100.0) },
             "key_clicks" => Ctl::Toggle(p.key_clicks),
-            "sound_preview" => Ctl::Action { label: i18n::t("preview").to_string(), value: String::new(), danger: false },
+            "sound_preview" => Ctl::Action { icon: os_ui::icons::Icon::Play, label: i18n::t("preview").to_string(), value: String::new(), danger: false },
             _ => Ctl::Hidden,
         }
     }

@@ -41,7 +41,7 @@ impl Settings {
         };
         match id {
             "dnd" => Ctl::Toggle(n.dnd),
-            "notif_dismiss" => Ctl::Action { label: i18n::t("dismiss_all").to_string(), value: i18n::tf("in_history", n.history), danger: false },
+            "notif_dismiss" => Ctl::Action { icon: os_ui::icons::Icon::Close, label: i18n::t("dismiss_all").to_string(), value: i18n::tf("in_history", n.history), danger: false },
             _ => Ctl::Hidden,
         }
     }

@@ -33,7 +33,7 @@ pub mod timeline;
 mod sound;
 mod uisounds;
 mod updates;
-mod user;
+pub mod user;
 pub mod workspaces;
 
 use crate::catalog::{self, SECTIONS};
@@ -52,8 +52,9 @@ pub enum Ctl {
     Choice(Vec<(String, String)>, String),
     /// A number stepped by `step`; `text` is how the current value reads.
     Level { v: f64, min: f64, max: f64, step: f64, text: String },
-    /// A key. `value` is shown before it ("" = nothing); `danger` keys arm first.
-    Action { label: String, value: String, danger: bool },
+    /// A key: its icon, then its few words (sentence case). `value` is the state, shown quietly before it
+    /// ("" = nothing; a few words, never a sentence); `danger` keys arm first.
+    Action { icon: Icon, label: String, value: String, danger: bool },
     Info(String),
     /// Text an installed app's section edits (text, path, colour): shown with an EDIT key, typed in place;
     /// `masked` (tokens, keys, passwords) never shows the value.
@@ -461,16 +462,23 @@ impl Settings {
                     })))
                     .into_any_element()
             }
-            Ctl::Action { label, value, danger } => {
+            Ctl::Action { icon, label, value, danger } => {
                 let key = if danger {
-                    self.armed_key(id.to_string(), &label, cx, move |this, cx| this.set(id, Val::Press, cx))
+                    self.armed_key_with(id.to_string(), Some(icon), &label, cx, move |this, cx| this.set(id, Val::Press, cx))
                 } else {
-                    ui::key(SharedString::from(format!("act-{id}")), &label, false).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    ui::text_key(SharedString::from(format!("act-{id}")), icon, &label).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.set(id, Val::Press, cx);
                         cx.notify();
                     }))
                 };
-                div().flex().items_center().gap(px(12.0)).when(!value.is_empty(), |d| d.child(ui::mono(value).text_color(style::muted()))).child(key).into_any_element()
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.0))
+                    .min_w_0()
+                    .when(!value.is_empty(), |d| d.child(ui::mono(value).min_w_0().max_w(px(if narrow { 160.0 } else { 260.0 })).truncate().text_color(style::muted())))
+                    .child(key)
+                    .into_any_element()
             }
             Ctl::Info(s) => ui::mono(s).min_w_0().max_w(px(420.0)).truncate().into_any_element(),
             Ctl::Text { value, masked, color } => {
@@ -530,8 +538,25 @@ impl Settings {
         cx: &mut Context<Self>,
         run: impl Fn(&mut Self, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
+        self.armed_key_with(id, None, label, cx, run)
+    }
+
+    /// `armed_key` with its icon first (a setting row's action).
+    pub(crate) fn armed_key_with(
+        &self,
+        id: String,
+        glyph: Option<Icon>,
+        label: &str,
+        cx: &mut Context<Self>,
+        run: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
         let armed = self.armed.as_deref() == Some(id.as_str());
-        ui::key(SharedString::from(format!("armed-{id}")), if armed { i18n::t("press_again") } else { label }, false)
+        let words = if armed { i18n::t("press_again") } else { label };
+        let key_id = SharedString::from(format!("armed-{id}"));
+        match glyph {
+            Some(g) => ui::text_key(key_id, g, words),
+            None => ui::key(key_id, words, false),
+        }
             .when(armed, |d| d.border_color(style::red()).text_color(style::red())) // red: DESTRUCTIVE
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 if this.confirm(&id) {

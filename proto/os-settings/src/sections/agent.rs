@@ -196,14 +196,14 @@ impl Settings {
                 }
                 Ctl::Choice(opts.into_iter().map(|s| (s.to_string(), super::fmt_secs(s as i64))).collect(), c.heartbeat_secs.to_string())
             }
-            "heartbeat_edit" => Ctl::Action { label: i18n::t("tl_edit").to_string(), value: String::new(), danger: false },
-            "heartbeat_reset" => Ctl::Action { label: i18n::t("reset").to_string(), value: String::new(), danger: true },
+            "heartbeat_edit" => Ctl::Action { icon: os_ui::icons::Icon::Rename, label: i18n::t("tl_edit").to_string(), value: String::new(), danger: false },
+            "heartbeat_reset" => Ctl::Action { icon: os_ui::icons::Icon::Restore, label: i18n::t("reset").to_string(), value: String::new(), danger: true },
             "model_prefs" => Ctl::Open(c.prefs.iter().map(|(_, v)| v.clone()).next().unwrap_or_default()),
             "api_keys" => Ctl::Open(i18n::tf("count_set", c.keys.iter().filter(|k| k.set).count())),
             "providers" => Ctl::Open(i18n::tf("count_on", c.providers.entries.iter().filter(|e| e.on).count())),
             "task_models" => Ctl::Open(i18n::tf("count_own", c.providers.tasks.iter().filter(|t| !t.model.is_empty()).count())),
             "restart_agent" if !c.shell_running => Ctl::Off(i18n::t("restart_none").to_string()),
-            "restart_agent" => Ctl::Action { label: i18n::t("reconnect").to_string(), value: String::new(), danger: false },
+            "restart_agent" => Ctl::Action { icon: os_ui::icons::Icon::Refresh, label: i18n::t("reconnect").to_string(), value: String::new(), danger: false },
             _ => Ctl::Hidden,
         }
     }

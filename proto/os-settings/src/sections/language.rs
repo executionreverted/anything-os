@@ -15,7 +15,7 @@ impl Settings {
     pub(super) fn language_ctl(&self, id: &str) -> Ctl {
         match id {
             "lang" => Ctl::Choice(vec![("en".into(), "English".into()), ("tr".into(), "Türkçe".into())], i18n::lang().code().to_string()),
-            "restart_shell" => Ctl::Action { label: i18n::t("restart").to_string(), value: String::new(), danger: true },
+            "restart_shell" => Ctl::Action { icon: os_ui::icons::Icon::RotateCw, label: i18n::t("restart").to_string(), value: String::new(), danger: true },
             _ => Ctl::Hidden,
         }
     }

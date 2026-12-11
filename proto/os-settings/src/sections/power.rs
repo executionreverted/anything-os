@@ -67,7 +67,7 @@ impl Settings {
                 Some(p) if !p.fast_panel => Ctl::Hidden,
                 Some(_) => Ctl::Toggle(self.prefs.battery_60hz),
             },
-            "lock_now" => Ctl::Action { label: i18n::t("lock").to_string(), value: String::new(), danger: false },
+            "lock_now" => Ctl::Action { icon: os_ui::icons::Icon::Lock, label: i18n::t("lock").to_string(), value: String::new(), danger: false },
             _ => {
                 let Some(p) = self.power.ready() else { return Ctl::Loading };
                 match id {

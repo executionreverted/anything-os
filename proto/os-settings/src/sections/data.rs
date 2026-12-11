@@ -31,7 +31,7 @@ impl Settings {
         match id {
             "attic_days" if std::env::var("OS_ATTIC_DAYS").is_ok() => Ctl::Off(i18n::t("env_attic_override").to_string()),
             "attic_days" => Ctl::Level { v: self.attic_days as f64, min: 1.0, max: 30.0, step: 1.0, text: i18n::tf("n_days", self.attic_days) },
-            "open_attic" => Ctl::Action {
+            "open_attic" => Ctl::Action { icon: os_ui::icons::Icon::FolderOpen,
                 label: i18n::t("open").to_string(),
                 value: sizes.map(|(a, _)| i18n::tf("n_items", a.entries) + ", " + &sys::fmt_bytes(a.bytes)).unwrap_or_default(),
                 danger: false,
@@ -39,7 +39,7 @@ impl Settings {
             "artifacts" => match sizes {
                 None => Ctl::Loading,
                 Some((_, a)) if !a.exists => Ctl::Off(i18n::t("folder_missing").to_string()),
-                Some((_, a)) => Ctl::Action { label: i18n::t("open").to_string(), value: i18n::tf("n_files", a.files) + ", " + &sys::fmt_bytes(a.bytes), danger: false },
+                Some((_, a)) => Ctl::Action { icon: os_ui::icons::Icon::FolderOpen, label: i18n::t("open").to_string(), value: i18n::tf("n_files", a.files) + ", " + &sys::fmt_bytes(a.bytes), danger: false },
             },
             "desktop_cleanup" => Ctl::Choice(
                 super::opts(&[("off", "cleanup_off"), ("daily", "cleanup_daily"), ("weekly", "cleanup_weekly"), ("custom", "cleanup_custom")]),
@@ -50,7 +50,7 @@ impl Settings {
                 Ctl::Level { v: self.prefs.cleanup_days as f64, min: min as f64, max: max as f64, step: 1.0, text: i18n::tf("n_days", self.prefs.cleanup_days) }
             }
             "clip_history" => Ctl::Toggle(self.prefs.clipboard_history),
-            "clip_clear" => Ctl::Action { label: i18n::t("clear").to_string(), value: String::new(), danger: true },
+            "clip_clear" => Ctl::Action { icon: os_ui::icons::Icon::Trash, label: i18n::t("clear").to_string(), value: String::new(), danger: true },
             "snapshots" => self.snapshots_ctl(),
             _ if id.starts_with("tl_") => self.timeline_ctl(id),
             _ => Ctl::Hidden,

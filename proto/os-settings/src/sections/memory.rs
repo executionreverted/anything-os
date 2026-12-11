@@ -198,7 +198,7 @@ impl Settings {
             "memory_clear" => match count {
                 None => Ctl::Loading,
                 Some(0) => Ctl::Off(i18n::t("mem_none").to_string()),
-                Some(n) => Ctl::Action { label: i18n::t("mem_forget_all").to_string(), value: i18n::tf("n_items", n), danger: true },
+                Some(n) => Ctl::Action { icon: os_ui::icons::Icon::Trash, label: i18n::t("mem_forget_all").to_string(), value: i18n::tf("n_items", n), danger: true },
             },
             _ => Ctl::Hidden,
         }

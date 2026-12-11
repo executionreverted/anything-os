@@ -215,7 +215,7 @@ impl Settings {
                     Some((_, Err(e))) => Ctl::Off(e.clone()),
                 }
             }
-            Kind::Action { button, .. } => return Ctl::Action { label: button.get(tr()).to_string(), value: String::new(), danger: row.confirm },
+            Kind::Action { button, .. } => return Ctl::Action { icon: os_ui::icons::Icon::ArrowRight, label: button.get(tr()).to_string(), value: String::new(), danger: row.confirm },
             _ => {}
         }
         let v = match read {
