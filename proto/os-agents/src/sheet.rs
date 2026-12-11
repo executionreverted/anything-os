@@ -275,9 +275,10 @@ impl Hub {
                     });
                 })
             },
-            |this, r, cx| match r {
-                Ok(()) => this.set_status(t("signin_opened"), false, cx),
-                Err(e) => {
+            // The sign-in terminal floats in front of this window with the focus (hyprland.lua,
+            // os-term-signin); only a failure to open it is said here.
+            |this, r, cx| {
+                if let Err(e) = r {
                     log::warn!("[sign in] {e}");
                     this.set_status(t("failed"), true, cx);
                 }
@@ -549,9 +550,10 @@ impl Hub {
                         self.set_status(t("chat_starting"), false, cx);
                     }
                 } else {
-                    self.bg(cx, move || crate::actions::new_in_terminal(h, &dir, model.as_deref()), |this, r, cx| match r {
-                        Ok(()) => this.set_status(t("terminal_opened"), false, cx),
-                        Err(e) => {
+                    // The terminal itself is the answer (it opens beside this window, or in front of it on
+                    // a floating workspace); only a failure is said here.
+                    self.bg(cx, move || crate::actions::new_in_terminal(h, &dir, model.as_deref()), |this, r, cx| {
+                        if let Err(e) = r {
                             log::warn!("[new] {e}");
                             this.set_status(t("failed"), true, cx);
                         }

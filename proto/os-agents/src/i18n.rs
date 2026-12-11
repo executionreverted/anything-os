@@ -57,7 +57,6 @@ pub fn t(key: &'static str) -> &'static str {
         "free_models" => ("Free models only", "Yalnızca ücretsiz modeller"),
         "sign_in" => ("Sign in", "Oturum aç"),
         "sign_in_tip" => ("Sign in in a terminal", "Terminalde oturum aç"),
-        "signin_opened" => ("Sign-in opened in a terminal", "Oturum açma terminalde açıldı"),
         // The sign-in sheet ({} is the harness's name)
         "signin_title" => ("Sign in to {}", "{} oturumu aç"),
         "signin_starting" => ("Starting the sign-in…", "Oturum açma başlatılıyor…"),
@@ -232,7 +231,6 @@ pub fn t(key: &'static str) -> &'static str {
         "no_acp" => ("No ACP agent for this harness, it runs in a terminal", "Bu araç için ACP ajanı yok, terminalde çalışır"),
         "sheet_keys" => ("TAB next   ENTER start", "TAB sonraki   ENTER başlat"),
         "bad_model" => ("That model name is not safe", "Bu model adı güvenli değil"),
-        "terminal_opened" => ("Started in a terminal", "Terminalde başlatıldı"),
         "rename_title" => ("Rename session", "Oturumu yeniden adlandır"),
         "rename_ph" => ("A name for this session", "Bu oturum için bir ad"),
         "rename_note" => ("The name is kept in this app; the harness's files stay as they are.", "Ad bu uygulamada tutulur; aracın dosyaları değişmez."),

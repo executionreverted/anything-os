@@ -631,9 +631,10 @@ impl Models {
     }
 
     fn install(&mut self, pkg: gpu::Package, cx: &mut Context<Self>) {
-        match engine::install(pkg, t("install_term"), t("press_enter")) {
-            Ok(()) => self.set_status(t("opened_terminal"), false, cx),
-            Err(e) => self.set_status(e, true, cx),
+        // The install runs in a floating terminal in front of this window (pacman asks there); the engine
+        // row follows by itself (refresh), so nothing is said here unless the terminal did not open.
+        if let Err(e) = engine::install(pkg, t("install_term"), t("press_enter")) {
+            self.set_status(e, true, cx);
         }
     }
 

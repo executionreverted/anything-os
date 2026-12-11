@@ -151,7 +151,6 @@ pub fn t(key: &'static str) -> &'static str {
         "install_ask" => ("Open a terminal to install", "Yüklemek için terminal açılsın mı:"),
         "install_term" => ("Install Ollama", "Ollama'yı yükle"),
         "recommended" => ("Recommended", "Önerilen"),
-        "opened_terminal" => ("Opened in a terminal", "Terminalde açıldı"),
         "press_enter" => ("Press Enter to close", "Kapatmak için Enter'a bas"),
         "pkg_cuda" => ("NVIDIA, CUDA", "NVIDIA, CUDA"),
         "pkg_rocm" => ("AMD, ROCm", "AMD, ROCm"),
