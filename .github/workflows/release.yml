@@ -88,7 +88,7 @@ jobs:
           umask 077
           KEY="$RUNNER_TEMP/update.key"
           printf '%s\n' "$MINISIGN_SECRET_KEY" > "$KEY"
-          minisign -S -s "$KEY" -m dist/manifest.json -t "llm-first-os $VERSION" < /dev/null
+          minisign -S -s "$KEY" -m dist/manifest.json -t "anything-os $VERSION" < /dev/null
           rm -f "$KEY"
           # The same check a machine runs: a secret that does not match the image's key fails here.
           target/release/os-update verify dist --key image/rootfs/etc/os/update.pub
@@ -162,7 +162,7 @@ jobs:
           umask 077
           KEY="$RUNNER_TEMP/update.key"
           printf '%s\n' "$MINISIGN_SECRET_KEY" > "$KEY"
-          minisign -S -s "$KEY" -m dist-image/SHA256SUMS -t "llm-first-os $VERSION image" < /dev/null
+          minisign -S -s "$KEY" -m dist-image/SHA256SUMS -t "anything-os $VERSION image" < /dev/null
           rm -f "$KEY"
           minisign -V -p image/rootfs/etc/os/update.pub -m dist-image/SHA256SUMS
           (cd dist-image && sha256sum -c SHA256SUMS)

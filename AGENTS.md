@@ -202,7 +202,7 @@ swap one the user has for ours (for example `rustup` already provides `rust`, ke
 
 ## 4. Our programs
 
-Get the source: `git clone https://github.com/executionreverted/llm-first-os.git ~/src/llm-first-os` (or use
+Get the source: `git clone https://github.com/executionreverted/anything-os.git ~/src/anything-os` (or use
 the checkout the user gave you). There is no release tag yet, so build from the checkout.
 
 ### (a) The package (preferred)
@@ -213,7 +213,7 @@ and keeps `/etc/os/providers.json` and `/etc/os/opencode.json` as pacman backup 
 
 ```bash
 sudo pacman -S --needed base-devel                 # ask
-cd ~/src/llm-first-os
+cd ~/src/anything-os
 git status --short                                 # must be empty: only committed files are built
 cd packaging/arch
 makepkg -si                                        # builds (long: Rust, whisper.cpp), then asks pacman to install
@@ -223,8 +223,8 @@ git checkout -- PKGBUILD                           # makepkg wrote the built ver
 
 The PKGBUILD builds the commit checked out in this clone (its default source, a `git+file` copy of the
 repository; no download, no release tag needed). Afterwards remove what makepkg made in `packaging/arch`:
-`src/`, `pkg/`, `llm-first-os/` (a bare copy of the clone) and the `os-desktop-*.pkg.tar.zst` files
-(`git -C ~/src/llm-first-os status --ignored packaging/arch` shows them; delete by literal names).
+`src/`, `pkg/`, `anything-os/` (a bare copy of the clone) and the `os-desktop-*.pkg.tar.zst` files
+(`git -C ~/src/anything-os status --ignored packaging/arch` shows them; delete by literal names).
 
 ### (b) From source, without pacman
 
@@ -234,7 +234,7 @@ below write every installed path to the backup folder for the uninstall.
 ```bash
 sudo pacman -S --needed clang cmake pkgconf vulkan-headers   # ask (makedepends of the PKGBUILD)
 if pacman -Q rustup >/dev/null 2>&1; then rustup default stable; else sudo pacman -S --needed rust; fi
-cd ~/src/llm-first-os
+cd ~/src/anything-os
 OS_ROOT="$PWD" OS_TARGET="$PWD/target-linux" bash image/build-shell-linux.sh
 ```
 

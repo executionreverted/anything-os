@@ -38,7 +38,7 @@ pub fn fetch(src: &Value) -> Option<Result<Value, String>> {
     }
     let out = if let Some(url) = src["url"].as_str() {
         let mut c = Command::new("curl");
-        c.args(["-sSLf", "--max-time", LIMIT, "-A", "llm-first-os"]);
+        c.args(["-sSLf", "--max-time", LIMIT, "-A", "anything-os"]);
         for (k, v) in src["headers"].as_object().into_iter().flatten() {
             c.arg("-H").arg(format!("{k}: {}", v.as_str().unwrap_or_default()));
         }

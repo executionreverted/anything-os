@@ -8,7 +8,7 @@
 #   NOT built, commit them first. Another branch than the one checked out: append #branch=NAME to the source.
 #   pkgver() names the build after `git describe`: 0.1.0.rN.gHASH (N commits since the tag, or since the
 #   start without one), and makepkg writes that back into the pkgver= line below; drop the change with
-#   `git checkout -- PKGBUILD`. makepkg keeps a bare copy of the clone in packaging/arch/llm-first-os/ and
+#   `git checkout -- PKGBUILD`. makepkg keeps a bare copy of the clone in packaging/arch/anything-os/ and
 #   builds in src/ and pkg/ there (all ignored by git; delete them by their literal names afterwards).
 # - A release: set _tag=v$_relver once that tag is on GitHub, run `updpkgsums` to fill the tarball's
 #   sha256 (it is SKIP until then and must not ship that way), then `makepkg -si` downloads and builds it.
@@ -39,9 +39,9 @@ pkgver=0.1.0
 pkgrel=1
 pkgdesc="AI-first desktop on Hyprland: shell, apps and session (experimental)"
 arch=(x86_64)
-url="https://github.com/executionreverted/llm-first-os"
-# The project has no licence yet (RELEASE-CHECKLIST.md); Geist fonts are OFL-1.1.
-license=('LicenseRef-TBD' 'OFL-1.1')
+url="https://github.com/executionreverted/anything-os"
+# The OS is MIT (LICENSE); Geist fonts are OFL-1.1.
+license=('MIT' 'OFL-1.1')
 depends=(
   # compositor and session (hyprland.lua is the Lua config format of Hyprland 0.57)
   'hyprland>=0.57' hyprlock hypridle hyprsunset hyprpolkitagent xdg-desktop-portal-hyprland xdg-desktop-portal-gtk
@@ -138,13 +138,13 @@ _tag=
 if [ -n "$_tag" ]; then
   # Indented so makepkg's pkgver rewrite (local builds) never touches it.
   pkgver=$_relver
-  _srcname=llm-first-os-$_relver
+  _srcname=anything-os-$_relver
   source=("$pkgname-$_relver.tar.gz::$url/archive/refs/tags/$_tag.tar.gz")
   # Filled by updpkgsums when the tag exists.
   sha256sums=('SKIP')
 else
   # The repository this PKGBUILD sits in (packaging/arch is two levels down).
-  _srcname=llm-first-os
+  _srcname=anything-os
   source=("$_srcname::git+file://${startdir%/packaging/arch}")
   # A git source has no checksum; the commit is the identity.
   sha256sums=('SKIP')
@@ -257,6 +257,7 @@ package() {
     echo "error: the image marker /etc/os/image must not be packaged" >&2
     return 1
   fi
+  install -Dm644 "$srcdir/$_srcname/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 "$root/usr/share/fonts/geist/OFL.txt" "$pkgdir/usr/share/licenses/$pkgname/geist-OFL.txt"
   install -Dm644 "$root/usr/share/os/nvim/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/lazyvim-starter-Apache-2.0.txt"
 }

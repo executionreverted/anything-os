@@ -98,7 +98,7 @@ fn fetch_url(source: &Value, url: &str) -> Result<Value, String> {
     }
     // A redirect would take the secret on to a host nobody allowed.
     let agent = if refs.is_empty() { ureq::agent() } else { ureq::AgentBuilder::new().redirects(0).build() };
-    let mut req = agent.get(&full).timeout(Duration::from_secs(15)).set("User-Agent", "llm-first-os/0.1");
+    let mut req = agent.get(&full).timeout(Duration::from_secs(15)).set("User-Agent", "anything-os/0.1");
     if !refs.is_empty() {
         // The host ureq connects to must be the one the pair names (the policy read it from the text).
         let host = req.request_url().map(|u| u.host().to_string()).map_err(|_| "the url cannot be read".to_string())?;

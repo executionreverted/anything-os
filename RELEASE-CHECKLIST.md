@@ -36,7 +36,9 @@ the existing commits keep the address they have.
 - [ ] Scan the full history for secrets, not just the working tree, before the flip. For example:
   `gitleaks detect --log-opts="--all"`
 
-## 3. Licence (open)
+## 3. Licence (done: MIT)
+
+Done: `LICENSE` is MIT, and the PKGBUILD says `MIT` and installs it. The notes below are kept for reference.
 
 There is no `LICENSE` file yet, so by default nobody may reuse the code. The PKGBUILD says
 `LicenseRef-TBD`. Pick one and add `LICENSE` at the root:

@@ -310,7 +310,7 @@ fn load(origin: &Origin) -> Result<Vec<u8>, String> {
     match origin {
         Origin::Remote(url) => {
             let agent = ureq::AgentBuilder::new().timeout(TIMEOUT).build();
-            let resp = agent.get(url).set("User-Agent", "llm-first-os").call().map_err(|e| e.to_string())?;
+            let resp = agent.get(url).set("User-Agent", "anything-os").call().map_err(|e| e.to_string())?;
             read_limited(resp.into_reader(), MAX_REMOTE_BYTES)
         }
         Origin::Local(path) => read_limited(std::fs::File::open(path).map_err(|e| e.to_string())?, MAX_LOCAL_BYTES),
