@@ -6,7 +6,7 @@ Anything OS is a desktop OS concept where an AI agent is part of the system, not
 top. Instead of hunting for apps and settings, you write (or say) what you need. The agent builds the
 workspace, the tile, the reminder or the fix, on a desktop that stays fast, quiet and fully yours.
 
-▶ **[Watch the showcase video (3 min)](https://github.com/executionreverted/anything-os/releases/download/showcase/anything-os-showcase.mp4)**
+▶ **[Watch the showcase video (2:45)](https://github.com/executionreverted/anything-os/releases/download/showcase/anything-os-showcase.mp4)**
 
 ![Home: live tiles for the clock, calendar, a launch board, a checklist and a note](.github/assets/home.png)
 
