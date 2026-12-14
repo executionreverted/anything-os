@@ -1591,7 +1591,7 @@ impl Disk {
         let used = mount.map(|m| m.frac()).unwrap_or(0.5);
         let dots = idle::frame(self.idle_time(), used);
         let (w, h) = idle::extent();
-        let picture = canvas(|_, _, _| {}, move |b, (), window, _| idle::paint(window, b, &dots, style::dot_off_tile(), style::muted())).w(px(w)).h(px(h)).flex_none();
+        let picture = canvas(|_, _, _| {}, move |b, (), window, _| idle::paint(window, b, &dots, style::dot_off_tile(), style::muted())).w_full().max_w(px(w)).h(px(h)).min_h(px(h * 0.4)).flex_shrink(1.0);
         let numbers = mount.map(|m| format!("{} {} · {} {} · {}", size_text(m.used()), t("used"), size_text(m.avail), t("free"), size_text(m.total)));
         let scan_key = div()
             .id("idle-scan")
@@ -1618,6 +1618,7 @@ impl Disk {
             .flex_col()
             .items_center()
             .justify_center()
+            .overflow_hidden()
             .rounded(px(style::RADIUS))
             .bg(style::card()).border_1().border_color(style::edge()) // os-files' main pane (kit::pane)
             .child(picture)

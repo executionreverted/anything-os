@@ -99,22 +99,37 @@ pub fn extent() -> (f32, f32) {
     (COLS as f32 * PITCH, ROWS as f32 * PITCH)
 }
 
-/// Paints a frame into `b` (centred), off dots in `off`, written ones toward `ink`.
+/// Paints a frame into `b` (centred), off dots in `off`, written ones toward `ink`. A box smaller than
+/// `extent()` (a narrow window) shrinks the grid to fit, so no dot is drawn outside `b`.
 pub fn paint(window: &mut Window, b: Bounds<Pixels>, dots: &[Dot], off: Rgba, ink: Rgba) {
-    let (w, h) = extent();
-    let ox = b.origin.x + (b.size.width - px(w)) / 2.0;
-    let oy = b.origin.y + (b.size.height - px(h)) / 2.0;
+    let pitch = PITCH * fit(f32::from(b.size.width), f32::from(b.size.height));
+    let ox = b.origin.x + (b.size.width - px(COLS as f32 * pitch)) / 2.0;
+    let oy = b.origin.y + (b.size.height - px(ROWS as f32 * pitch)) / 2.0;
     for d in dots {
-        let diam = (d.size * PITCH).max(1.0);
-        let c = PITCH * 0.5;
-        let at = point(ox + px(d.x as f32 * PITCH + c - diam / 2.0), oy + px(d.y as f32 * PITCH + c - diam / 2.0));
+        let diam = (d.size * pitch).max(1.0);
+        let c = pitch * 0.5;
+        let at = point(ox + px(d.x as f32 * pitch + c - diam / 2.0), oy + px(d.y as f32 * pitch + c - diam / 2.0));
         window.paint_quad(fill(Bounds::new(at, size(px(diam), px(diam))), style::blend(off, ink, d.level)).corner_radii(px(diam / 2.0)));
     }
+}
+
+/// The grid's scale for a box of `bw` x `bh` px: 1 when the whole grid fits, smaller when it does not.
+pub fn fit(bw: f32, bh: f32) -> f32 {
+    let (w, h) = extent();
+    (bw / w).min(bh / h).clamp(0.0, 1.0)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fit_shrinks_only_when_needed() {
+        let (w, h) = extent();
+        assert_eq!(fit(w * 2.0, h * 2.0), 1.0);
+        assert!((fit(w / 2.0, h * 2.0) - 0.5).abs() < 1e-6);
+        assert!((fit(w, h / 4.0) - 0.25).abs() < 1e-6);
+    }
 
     #[test]
     fn a_frame_is_the_same_every_time() {
